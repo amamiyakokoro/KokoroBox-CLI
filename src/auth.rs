@@ -120,6 +120,29 @@ fn next_interval(error: Error, current: Duration) -> Result<Duration> {
 }
 const CANCELLED: &str = "Device login cancelled.";
 
+// This is a strictly local observation. Only whoami verifies server-side validity.
+pub(crate) fn session_state() -> &'static str {
+    let path = Path::new(ROOT).join(SESSION);
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return "signed_out",
+        Err(_) => return "unavailable",
+    };
+    let Ok(session) = serde_json::from_reader::<_, Value>(file) else {
+        return "unavailable";
+    };
+    match (session["refresh_expires"].as_f64(), now()) {
+        (Some(expires), Ok(time)) if expires <= time => "expired",
+        (Some(_), Ok(_))
+            if token(&session, "refresh_token").is_ok()
+                && token(&session, "access_token").is_ok() =>
+        {
+            "saved"
+        }
+        _ => "unavailable",
+    }
+}
+
 pub fn login(l: &Locale, store: &Path) -> Result<()> {
     // Only serialize device grants, not refreshes or subscription sync. Logout
     // removes the marker under the same short lock used to publish a session.
@@ -136,7 +159,9 @@ pub fn login(l: &Locale, store: &Path) -> Result<()> {
     let pending = store.join("login.pending");
     {
         let _lock = crate::subscription::lock(store)?;
-        if Path::new(ROOT).join(SESSION).try_exists()? {
+        if session_state() == "expired" {
+            fs::remove_file(Path::new(ROOT).join(SESSION))?;
+        } else if Path::new(ROOT).join(SESSION).try_exists()? {
             return Err(Error::Message(
                 "A session is already saved. Use whoami to check it or logout to switch accounts.",
             ));

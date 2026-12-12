@@ -63,7 +63,9 @@ for state, header in (("expired", "upload=10; download=60; total=500; expire=1")
     assert sync["state"] == state and sync["changed"] is False
     status = run("status --json")
     assert status["subscription"]["state"] == state and status["subscription"]["used_bytes"] == 70
-    assert run("doctor --json", 1)["checks"]["subscription"] is False
+    health = run("doctor --json", 1)
+    assert health["checks"]["subscription"] is False
+    assert ("renew" if state == "expired" else "quota") in health["actions"]
     assert os.readlink(store / "current") == link
 assert run("auto-sync show --json")["next_sync_at"] is None
 run("auto-sync on --hours 12", output=False)

@@ -55,8 +55,16 @@ impl Error {
                 eprintln!("{}", l.tr("Too many Kokoro requests. Try again after {seconds} seconds.").replace("{seconds}", &retry.to_string()));
             }
             Self::Transport(code) => {
-                eprintln!("{} (libcurl {code})", l.tr("Unable to contact Kokoro."))
+                let detail=match code {
+                    5 | 6=>"Could not resolve the host. Check DNS and proxy settings.",
+                    7=>"Could not connect to Kokoro. Check your network or proxy.",
+                    35 | 51 | 60 | 77=>"TLS verification failed. Check the system clock and CA certificates.",
+                    _=>"Unable to contact Kokoro."
+                };
+                eprintln!("{} (libcurl {code})", l.tr(detail))
             }
+            Self::Http { status:401, .. } => eprintln!("{}", l.tr("Kokoro rejected the session. Run kokorobox logout and kokorobox login.")),
+            Self::Http { status:500..=599, .. } => eprintln!("{}",l.tr("Kokoro is temporarily unavailable. Try again later.")),
             Self::Http { status, .. } => eprintln!(
                 "{}",
                 l.tr("Kokoro returned HTTP {status}.")

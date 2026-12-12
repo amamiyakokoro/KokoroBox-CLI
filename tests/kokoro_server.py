@@ -74,6 +74,9 @@ class Handler(BaseHTTPRequestHandler):
             form = parse_qs(body.decode())
             assert form["client_id"] == ["kokorobox-cli"]
             if self.path == "/api/app/auth/device":
+                if (work / "reset-login").exists():
+                    (work / "reset-login").unlink()
+                    self.server.polls = self.server.generation = 0
                 if (work / "device-unavailable").exists():
                     self.reply(404, {})
                     return

@@ -210,9 +210,16 @@ impl Manager {
         if status::running() {
             return Ok(());
         }
+        if !Path::new(ROOT).join("yamls/config.yaml").is_file() {
+            return Err(io::Error::other(
+                "Run kokorobox login or kokorobox subscribe first.",
+            ));
+        }
         match self {
-            Self::Systemd => check(Command::new("systemctl").args(["start", UNIT])),
-            Self::OpenRc => check(Command::new("rc-service").args([SERVICE, "start"])),
+            Self::Systemd => check(Command::new("systemctl").args(["start", UNIT]))
+                .map_err(|_|io::Error::other("Service startup failed. Check kokorobox logs and journalctl -u kokorobox.")),
+            Self::OpenRc => check(Command::new("rc-service").args([SERVICE, "start"]))
+                .map_err(|_|io::Error::other("Service startup failed. Check kokorobox logs and rc-service kokorobox status.")),
             Self::Direct => {
                 // Recover routes left by an abruptly terminated supervisor before preparing a new TUN.
                 routes::run("stop")?;

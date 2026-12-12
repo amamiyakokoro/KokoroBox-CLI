@@ -71,6 +71,8 @@ work = Path(sys.argv[1])
 status = json.loads((work / "en.status").read_text())
 assert status["service"]["running"] is False and status["service"]["ready"] is False
 assert status["subscription"]["source"] == "none"
+assert status["session"]["state"] == "signed_out"
+assert "setup" in json.loads((work / "en.doctor").read_text())["actions"]
 assert status["proxy"]["transparent_state"] == "off"
 doctor = json.loads((work / "en.doctor").read_text())
 assert doctor["healthy"] is False

@@ -49,6 +49,7 @@ fn uptime(pid: u32) -> Option<u64> {
 
 struct Status {
     live: bool,
+    session: &'static str,
     uptime: Option<u64>,
     autostart: Option<bool>,
     configured_mode: String,
@@ -101,6 +102,7 @@ impl Status {
         let details = full && version.is_some();
         Ok(Self {
             live,
+            session: crate::auth::session_state(),
             uptime: pid.and_then(uptime),
             version,
             port,
@@ -134,6 +136,15 @@ impl Status {
         }
     }
 
+    fn session_label(&self) -> &'static str {
+        match self.session {
+            "saved" => "Session saved",
+            "signed_out" => "Signed out",
+            "expired" => "Session expired",
+            _ => "Unavailable",
+        }
+    }
+
     fn write_proxy(&self, l: &Locale, out: &mut impl Write) -> io::Result<()> {
         let mode = match &self.proxy {
             Some((_, mode)) => mode.to_string(),
@@ -155,6 +166,7 @@ impl Status {
 
     fn json(&self) -> Value {
         json!({
+            "session":{"state":self.session},
             "service": {"running": self.live, "ready": self.version.is_some(),
                         "core": "mihomo", "version": self.version, "uptime_seconds": self.uptime, "autostart": self.autostart},
             "proxy": {"port": self.port, "mode": self.proxy.as_ref().map(|(_, m)| m),
@@ -343,6 +355,19 @@ pub(crate) fn show(l: &Locale, json: bool) -> io::Result<i32> {
                 )?;
             }
         }
+        writeln!(
+            out,
+            "{}  {}",
+            l.tr("Kokoro account"),
+            l.tr(status.session_label())
+        )?;
+        if status.session != "saved" && status.sub["source"] == "account" {
+            writeln!(
+                out,
+                "{}",
+                l.tr("The saved account profile remains available locally. Sign in again to sync.")
+            )?;
+        }
         writeln!(out, "HTTP/SOCKS  127.0.0.1:{}", status.port)?;
         if let Some(on) = status.autostart {
             writeln!(
@@ -380,6 +405,11 @@ pub(crate) fn summary(l: &Locale) -> io::Result<i32> {
         "  {core} · 127.0.0.1:{} · TUN {}",
         status.port,
         l.tr(status.route_label())
+    );
+    println!(
+        "  {}  {}",
+        l.tr("Kokoro account"),
+        l.tr(status.session_label())
     );
     if status.live {
         print!("  ");
@@ -430,6 +460,11 @@ pub(crate) fn doctor(l: &Locale, json: bool) -> io::Result<i32> {
         && TcpStream::connect_timeout(&local, Duration::from_millis(500)).is_ok();
     let sub = &status.sub;
     let checks = [
+        (
+            "session",
+            "Account sync access",
+            (sub["source"] == "account").then_some(status.session == "saved"),
+        ),
         ("core", "Mihomo", Some(status.live)),
         ("controller", "Controller", Some(status.version.is_some())),
         ("subscription", "Subscription", subscription_ok(sub)),
@@ -454,6 +489,61 @@ pub(crate) fn doctor(l: &Locale, json: bool) -> io::Result<i32> {
         ),
     ];
     let healthy = !checks.iter().any(|(_, _, ok)| *ok == Some(false));
+    let mut fixes = Vec::new();
+    match sub["source"].as_str() {
+        Some("none") if status.session == "saved" => {
+            fixes.push(("select", "Run kokorobox select to choose a subscription."))
+        }
+        Some("none") => fixes.push(("setup", "Run kokorobox login or kokorobox subscribe first.")),
+        Some("account") if status.session == "unavailable" => fixes.push((
+            "reauthenticate",
+            "Kokoro rejected the session. Run kokorobox logout and kokorobox login.",
+        )),
+        Some("account") if status.session != "saved" => fixes.push((
+            "login",
+            "Sign in with kokorobox login to refresh this account profile.",
+        )),
+        _ => (),
+    }
+    match sub["state"].as_str() {
+        Some("expired") => {
+            fixes.push(("renew", "Renew your subscription, then run kokorobox sync."))
+        }
+        Some("exhausted") => fixes.push((
+            "quota",
+            "Check the quota reset date or change plans with kokorobox select.",
+        )),
+        _ if sub["last_result"] == "failed" && fixes.is_empty() => {
+            fixes.push(("sync", "Check your subscription and run kokorobox sync."))
+        }
+        _ => (),
+    }
+    if !status.live {
+        if sub["source"] != "none" {
+            fixes.push(("start", "Run kokorobox start to start Mihomo."));
+        }
+    } else if status.version.is_none() {
+        fixes.push(("controller","Controller unavailable. Check kokorobox logs and the controller port before restarting."));
+    } else {
+        if !listening {
+            fixes.push((
+                "listener",
+                "Check the mixed port for conflicts, then run kokorobox restart.",
+            ));
+        }
+        if !status.rules.is_some_and(|(n, total)| n == total) {
+            fixes.push((
+                "rules",
+                "Inspect kokorobox rules providers and run kokorobox rules refresh.",
+            ));
+        }
+    }
+    if status.route == "incomplete" {
+        fixes.push((
+            "transparent",
+            "Check /dev/net/tun and nftables. Run kokorobox transparent off to disable capture.",
+        ));
+    }
     let mut out = Vec::new();
     if json {
         let mut results = json!({});
@@ -463,7 +553,7 @@ pub(crate) fn doctor(l: &Locale, json: bool) -> io::Result<i32> {
         writeln!(
             out,
             "{}",
-            json!({"healthy":healthy, "checks":results, "subscription_state":sub["state"]})
+            json!({"healthy":healthy, "checks":results, "actions":fixes.iter().map(|item|item.0).collect::<Vec<_>>(), "subscription_state":sub["state"]})
         )?;
     } else {
         for (name, label, ok) in checks {
@@ -481,18 +571,7 @@ pub(crate) fn doctor(l: &Locale, json: bool) -> io::Result<i32> {
             }
             writeln!(out)?;
         }
-        if !healthy {
-            let hint = if sub["source"] == "none" {
-                "Run kokorobox login or kokorobox subscribe first."
-            } else if sub["last_result"] == "failed"
-                || matches!(sub["state"].as_str(), Some("expired" | "exhausted"))
-            {
-                "Check your subscription and run kokorobox sync."
-            } else if !status.live {
-                "Run kokorobox start to start Mihomo."
-            } else {
-                "Check kokorobox status and kokorobox logs for details."
-            };
+        for (_, hint) in fixes {
             writeln!(out, "{}", l.tr(hint))?;
         }
     }

@@ -387,6 +387,17 @@ fn whoami(json: bool) -> Result<()> {
     Ok(())
 }
 
+fn offer(l: &Locale, key: &str) -> Result<bool> {
+    print!("{} ", l.tr(key));
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 pub fn run(command: &str, l: &Locale, json: bool, patch: Option<Value>) -> Result<()> {
     if command == "show" {
         let data = snapshot()?;
@@ -414,6 +425,24 @@ pub fn run(command: &str, l: &Locale, json: bool, patch: Option<Value>) -> Resul
                 "{}",
                 l.tr("Signed in. Use kokorobox select to switch to an account subscription.")
             );
+            if io::stdin().is_terminal()
+                && io::stdout().is_terminal()
+                && !Path::new(ROOT).join("yamls/config.yaml").try_exists()?
+                && offer(l, "Choose your first subscription now? [y/N]")?
+            {
+                run("select", l, false, None)?;
+                let sub = metadata::snapshot(Path::new(ROOT))?;
+                if sub["source"] == "account"
+                    && !matches!(sub["state"].as_str(), Some("expired" | "exhausted"))
+                    && !status::running()
+                    && offer(l, "Start Mihomo now? [y/N]")?
+                {
+                    if let Err(e) = crate::service::dispatch(&["start"], l) {
+                        eprintln!("{}", l.tr(&e.to_string()));
+                        return Err(Error::Reported);
+                    }
+                }
+            }
             return Ok(());
         }
         "subscribe" => {
@@ -443,6 +472,11 @@ pub fn run(command: &str, l: &Locale, json: bool, patch: Option<Value>) -> Resul
                 "logout" => {
                     auth::logout(&store)?;
                     println!("{}", l.tr("Signed out."));
+                    if metadata::snapshot(Path::new(ROOT))
+                        .is_ok_and(|sub| sub["source"] == "account")
+                    {
+                        println!("{}",l.tr("The saved account profile remains available locally. Sign in again to sync."));
+                    }
                     Ok(())
                 }
                 "whoami" => whoami(json),

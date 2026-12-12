@@ -61,8 +61,20 @@ jobs:
       - run: sudo bash tests/test_menu_locales.sh
       - run: sudo bash tests/test_kokoro.sh
       - name: Test transparent proxy in an isolated network namespace
-        if: matrix.arch == 'amd64'
         run: sudo unshare --mount --propagation private --net bash tests/test_host_route.sh
+      - name: Test OpenRC service lifecycle on Debian
+        run: |
+          pkg="$RUNNER_TEMP/KokoroBox-CLI-v$(cat version)-linux-${{ matrix.arch }}"
+          . scripts/libs/check_cpucore.sh
+          . bin/version
+          asset="mihomo-linux-$(linux_core_arch)-$mihomo_version.gz"
+          docker run --rm --init -v "$pkg:/pkg:ro" -v "$RUNNER_TEMP/$asset:/core.gz:ro" \
+            -v "$PWD/tests/test_openrc.sh:/test.sh:ro" -w /pkg -e KOKOROBOX_CLI_BIN=/pkg/kokorobox \
+            -e KOKOROBOX_MIHOMO_ARCHIVE=/core.gz debian:bookworm bash -ec '
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openrc iproute2 curl ca-certificates procps
+              bash /test.sh
+            '
       - uses: actions/upload-artifact@v6
         if: github.ref_type == 'tag' || github.event_name == 'push'
         with:

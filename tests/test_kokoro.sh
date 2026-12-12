@@ -35,6 +35,18 @@ with urllib.request.urlopen(req,timeout=3) as response:
     sys.stdout.buffer.write(response.read())
 PYCTRL
 }
+# A first login offers to select and start only on a real terminal.
+# Keep this account separate from the later fixture sequence.
+printf '%s\n' y 2 2 2 2 2 2 2 1 24 1 y | timeout 45 script -qec "kokorobox login" /dev/null >"$work/first"
+grep -q 'Choose your first subscription' "$work/first"
+grep -q 'Start Mihomo now' "$work/first"
+"$cli" --core-running
+"$cli" stop
+"$cli" logout >"$work/log"
+mv "$root/yamls/.kokoro" "$work/first-login"
+mv "$root/yamls/config.yaml" "$work/first-profile"
+rm -f "$work/resolved.json" "$work/revoked"
+touch "$work/reset-login"
 # Settings left by the upstream importer must never be used by unattended jobs.
 printf '%s\n' 'Url=https://example.invalid/legacy' 'Https=https://example.invalid/config' >>"$root/configs/KokoroBox.cfg"
 if "$cli" sync >>"$work/log" 2>&1; then exit 1; fi
@@ -108,6 +120,7 @@ done
 grep -q ABCD-EFGH "$work/log"
 session=$root/auth/session.json
 [[ $(stat -c %a "$session") == 600 ]]
+"$cli" status --json | python3 -c 'import sys,json; assert json.load(sys.stdin)["session"]["state"]=="saved"'
 "$cli" whoami | tee -a "$work/log" | grep -Fqx 'Fixture User (osu! 123)'
 touch "$work/require-refresh"
 "$cli" whoami >>"$work/log" &
@@ -173,6 +186,9 @@ if "$cli" sync >>"$work/log" 2>&1; then exit 1; fi
 grep -q 'DOMAIN,account.test,DIRECT' "$profile"
 "$cli" logout >>"$work/log"
 [[ -f "$work/revoked" && ! -e "$session" ]]
+"$cli" status --json | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["session"]["state"]=="signed_out" and d["subscription"]["source"]=="account" and d["service"]["running"]'
+if "$cli" doctor --json >"$work/health"; then exit 1; else [[ $? == 1 ]]; fi
+python3 -c 'import sys,json; d=json.load(open(sys.argv[1])); assert not d["checks"]["session"] and "login" in d["actions"]' "$work/health"
 for command in whoami sync; do
     if "$cli" "$command" >>"$work/log" 2>&1; then exit 1; else [[ $? == 4 ]]; fi
 done

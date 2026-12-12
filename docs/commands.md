@@ -4,6 +4,10 @@ Use `kokorobox help COMMAND` for local help in the selected language. All exampl
 
 ## Subscriptions and health
 
+On a fresh installation, interactive login offers to select a subscription and start Mihomo. Both steps are optional. Login never switches an existing profile. Scripts can use `login` followed by `subscription set` and `start`.
+
+`status --json` reports `session.state` separately from the subscription. A saved session is a local observation. Use `whoami` to verify it with Kokoro. Logging out revokes the session but leaves the local profile and service intact. Account sync requires another login. `doctor --json` returns language-independent recovery actions alongside its checks.
+
 ```sh
 sudo kokorobox subscription options
 sudo kokorobox subscription set --protocol anytls --rule-source mirror
