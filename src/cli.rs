@@ -1,0 +1,293 @@
+//! Public commands and the private entry points used by service managers.
+use crate::{Locale, VERSION};
+use clap::{
+    builder::NonEmptyStringValueParser, value_parser, Arg, ArgAction, ArgGroup, ArgMatches, Command,
+};
+use serde_json::{json, Value};
+
+fn command(l: &Locale, name: &'static str, about: &str) -> Command {
+    Command::new(name)
+        .about(l.tr(about).to_owned())
+        .disable_help_subcommand(true)
+        .disable_help_flag(true)
+        .help_template(format!(
+            "{{about-with-newline}}\n{} {{usage}}\n\n{{all-args}}{{after-help}}",
+            l.tr("Usage:")
+        ))
+        .subcommand_help_heading(l.tr("Commands").to_owned())
+        .next_help_heading(l.tr("Options").to_owned())
+        .arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                .action(ArgAction::Help)
+                .help(l.tr("Show help").to_owned())
+                .display_order(100),
+        )
+}
+
+fn json_flag(l: &Locale) -> Arg {
+    Arg::new("json")
+        .long("json")
+        .action(ArgAction::SetTrue)
+        .help(l.tr("Output JSON").to_owned())
+}
+
+fn hours(id: &'static str) -> Arg {
+    Arg::new(id)
+        .long(id)
+        .value_name("1..720")
+        .value_parser(value_parser!(u16).range(1..=720))
+}
+
+const SETTINGS: [(&str, &str); 9] = [
+    ("plan", "Plan"),
+    ("protocol", "Protocol"),
+    ("isp", "ISP (use default to reset)"),
+    ("mode", "Connection mode"),
+    ("rule-source", "Rule source"),
+    ("final-route", "Final route"),
+    ("rule-provider-auto-update", "Rule provider updates"),
+    ("profile-auto-update", "Advertise a profile update interval"),
+    ("profile-update-hours", "Update interval (hours)"),
+];
+
+fn set_command(l: &Locale) -> Command {
+    let mut set = command(
+        l,
+        "set",
+        "Change one or more account subscription settings and sync",
+    )
+    .override_usage("kokorobox subscription set [OPTIONS]")
+    .group(ArgGroup::new("settings").required(true).multiple(true))
+    .arg(json_flag(l));
+    for (id, label) in SETTINGS {
+        let arg = Arg::new(id).long(id);
+        let arg = match id {
+            "profile-update-hours" => hours(id),
+            "rule-provider-auto-update" | "profile-auto-update" => {
+                arg.value_parser(["on", "off"]).value_name("on|off")
+            }
+            "mode" => arg
+                .value_parser(["relay", "direct"])
+                .value_name("relay|direct"),
+            _ => arg.value_parser(NonEmptyStringValueParser::new()),
+        };
+        set = set.arg(
+            arg.group("settings")
+                .hide_possible_values(true)
+                .help(l.tr(label).to_owned()),
+        );
+    }
+    set
+}
+
+/// Omit unspecified fields and preserve explicit false/null values.
+pub fn patch(args: &ArgMatches) -> Value {
+    let mut patch = json!({});
+    for (id, _) in SETTINGS {
+        if !args.contains_id(id) {
+            continue;
+        }
+        patch[id.replace('-', "_")] = if id == "profile-update-hours" {
+            json!(args.get_one::<u16>(id))
+        } else {
+            let value = args.get_one::<String>(id).unwrap().as_str();
+            match id {
+                "rule-provider-auto-update" | "profile-auto-update" => json!(value == "on"),
+                "isp" if value == "default" => Value::Null,
+                _ => json!(value),
+            }
+        };
+    }
+    patch
+}
+
+fn schedule(l: &Locale) -> Command {
+    command(l, "auto-sync", "Manage scheduled subscription sync")
+        .subcommand(command(l, "show", "Show the local sync schedule").arg(json_flag(l)))
+        .subcommand(command(l, "off", "Disable scheduled sync"))
+        .subcommand(
+            command(l, "on", "Enable scheduled sync (hourly by default)")
+                .arg(hours("hours").help(l.tr("Set a local interval in hours").to_owned()))
+                .arg(
+                    Arg::new("follow")
+                        .long("follow")
+                        .action(ArgAction::SetTrue)
+                        .conflicts_with("hours")
+                        .help(l.tr("Follow the subscription update interval").to_owned()),
+                ),
+        )
+}
+
+fn build(l: &Locale) -> Command {
+    let select = command(l, "select", "Choose an account subscription interactively");
+    let sync = command(l, "sync", "Refresh the active subscription").arg(json_flag(l));
+    let import = "Import a Kokoro Mihomo link from a prompt or stdin";
+    let version = "Show the CLI version";
+    let hidden = |id: &'static str| Arg::new(id).exclusive(true).hide(true);
+    command(l, "kokorobox", "Interactive menu")
+        .version(VERSION)
+        .override_usage("kokorobox [COMMAND]")
+        .disable_version_flag(true)
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::Version)
+                .help(l.tr(version).to_owned())
+                .display_order(101),
+        )
+        .subcommand(command(l, "login", "Sign in with a device code"))
+        .subcommand(command(l, "whoami", "Show the signed-in account").arg(json_flag(l)))
+        .subcommand(command(l, "logout", "Sign out of Kokoro"))
+        .subcommand(
+            command(l, "subscription", "Manage Kokoro subscriptions")
+                .subcommand_required(true)
+                .subcommand(command(l, "show", "Show the active subscription").arg(json_flag(l)))
+                .subcommand(
+                    command(l, "options", "List available account settings").arg(json_flag(l)),
+                )
+                .subcommand(set_command(l))
+                .subcommand(select.clone())
+                .subcommand(sync.clone())
+                .subcommand(command(l, "import", import)),
+        )
+        .subcommand(select)
+        .subcommand(command(l, "subscribe", import))
+        .subcommand(sync)
+        .subcommand(command(l, "start", "Start Mihomo"))
+        .subcommand(command(l, "restart", "Restart Mihomo"))
+        .subcommand(command(l, "stop", "Stop Mihomo"))
+        .subcommand(command(l, "status", "Show service and subscription status").arg(json_flag(l)))
+        .subcommand(command(l, "doctor", "Check local service health").arg(json_flag(l)))
+        .subcommand(command(l, "logs", "Show recent Mihomo logs"))
+        .subcommand(command(l, "test", "Test proxy connectivity"))
+        .subcommand(
+            command(l, "transparent", "Local transparent proxy")
+                .subcommand_required(true)
+                .subcommand(command(l, "on", "Enable local transparent proxying"))
+                .subcommand(command(l, "off", "Disable local transparent proxying")),
+        )
+        .subcommand(schedule(l))
+        .subcommand(command(
+            l,
+            "uninstall",
+            "Uninstall KokoroBox and delete its data",
+        ))
+        .subcommand(command(l, "version", version))
+        .args_conflicts_with_subcommands(true)
+        .arg(hidden("menu").short('l').action(ArgAction::SetTrue))
+        .arg(hidden("remove").short('u').action(ArgAction::SetTrue))
+        .arg(hidden("summary").long("summary").action(ArgAction::SetTrue))
+        .arg(
+            hidden("core-running")
+                .long("core-running")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(hidden("service").long("service").value_parser([
+            "prepare",
+            "run-core",
+            "supervise",
+            "openrc-core",
+        ]))
+        .arg(
+            hidden("host-route")
+                .long("host-route")
+                .value_parser(["start", "stop", "refresh", "check"]),
+        )
+}
+
+pub fn parse(l: &Locale) -> ArgMatches {
+    let mut argv: Vec<_> = std::env::args_os().collect();
+    // Keep the original `help` spelling and reuse localized --help at every depth.
+    if argv.get(1).is_some_and(|a| a == "help") {
+        argv.remove(1);
+        argv.push("--help".into());
+    }
+    // Parser diagnostics can quote unexpected values. Never echo a pasted subscription URL.
+    if argv.iter().skip(1).any(|arg| {
+        let value = arg.to_string_lossy();
+        value.contains("://") || value.contains("uuid=")
+    }) {
+        eprintln!(
+            "{}",
+            l.tr("Pass the Kokoro link at the prompt or on stdin, never as an argument.")
+        );
+        std::process::exit(2);
+    }
+    build(l).get_matches_from(argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parser() -> Command {
+        build(&Locale {
+            code: "en",
+            messages: Value::Null,
+        })
+    }
+
+    #[test]
+    fn partial_edits_preserve_types_and_clear_isp() {
+        let parsed = parser()
+            .try_get_matches_from([
+                "kokorobox",
+                "subscription",
+                "set",
+                "--plan",
+                "Basic",
+                "--isp",
+                "default",
+                "--rule-source",
+                "mirror",
+                "--rule-provider-auto-update",
+                "off",
+                "--profile-auto-update",
+                "on",
+                "--profile-update-hours",
+                "24",
+                "--json",
+            ])
+            .unwrap();
+        let set = parsed
+            .subcommand_matches("subscription")
+            .unwrap()
+            .subcommand_matches("set")
+            .unwrap();
+        assert!(set.get_flag("json"));
+        assert_eq!(
+            patch(set),
+            json!({"plan":"Basic","isp":null,"rule_source":"mirror","rule_provider_auto_update":false,"profile_auto_update":true,"profile_update_hours":24})
+        );
+    }
+
+    #[test]
+    fn service_and_menu_hooks_remain_exclusive() {
+        for argv in [
+            "-l",
+            "-u",
+            "--service prepare",
+            "--service run-core",
+            "--service supervise",
+            "--service openrc-core",
+            "--host-route check",
+            "--core-running",
+            "--summary",
+        ] {
+            let parsed = parser()
+                .no_binary_name(true)
+                .try_get_matches_from(argv.split_whitespace())
+                .unwrap();
+            assert!(parsed.subcommand().is_none());
+        }
+        for argv in ["--service start", "--service prepare --summary", "-u stop"] {
+            assert!(parser()
+                .no_binary_name(true)
+                .try_get_matches_from(argv.split_whitespace())
+                .is_err());
+        }
+    }
+}

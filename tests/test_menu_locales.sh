@@ -28,12 +28,43 @@ for choice in 2 1 3; do
     kokorobox --help | grep -Fq "$help"
     printf '%s\n' 3 0 6 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
     case "$lang" in
-        chs) logs=本地日志 ;; cht) logs=本機日誌 ;; en) logs='Local logs' ;;
+        chs) logs=本地日志; doctor=本机诊断; stopped=已停止 ;;
+        cht) logs=本機日誌; doctor=本機診斷; stopped=已停止 ;;
+        en) logs='Local logs'; doctor='Local diagnostics'; stopped=stopped ;;
     esac
     grep -Fq "$logs" "$work/sections"
+    grep -Fq "8) $doctor" "$work/sections"
+    # Only an interactive terminal should show the summary on each redraw.
+    if grep -Fq '127.0.0.1:' "$work/plain"; then exit 1; fi
+    printf '0\n' | timeout 20 script -qec kokorobox /dev/null >"$work/tty"
+    grep -Fq "$stopped" "$work/tty"
+    grep -Fq '127.0.0.1:7890' "$work/tty"
+
+    if kokorobox status --json >"$work/$lang.status"; then exit 1; else [[ $? == 3 ]]; fi
+    if kokorobox doctor --json >"$work/$lang.doctor"; then exit 1; else [[ $? == 1 ]]; fi
+    kokorobox status >"$work/status" || [[ $? == 3 ]]
+    [[ $(head -n 1 "$work/status") == stopped ]]
+
     if grep -Eiq 'Telegram|PushDeer|Pushover|VMess|Shadowsocks|\bPAC\b|low-flash|小闪存|小快閃' "$work/sections"; then exit 1; fi
     # Option 2 offers Kokoro setup when there is no profile to start.
     printf '%s\n' 2 0 | timeout 20 kokorobox -l >"$work/start" 2>&1
     grep -Fq "$login" "$work/start"
 done
-echo 'Menu ordering, live language switching, persistence and CLI help passed.'
+# JSON and exit codes must not depend on terminal language.
+for lang in chs cht; do
+    cmp "$work/$lang.status" "$work/en.status"
+    cmp "$work/$lang.doctor" "$work/en.doctor"
+done
+python3 - "$work" <<'PYCHECK'
+import json, sys
+from pathlib import Path
+work = Path(sys.argv[1])
+status = json.loads((work / "en.status").read_text())
+assert status["service"]["running"] is False and status["service"]["ready"] is False
+assert status["subscription"]["source"] == "none"
+assert status["proxy"]["transparent_state"] == "off"
+doctor = json.loads((work / "en.doctor").read_text())
+assert doctor["healthy"] is False
+assert doctor["checks"]["core"] is False and doctor["checks"]["subscription"] is False
+PYCHECK
+echo 'Menu, localization and offline JSON checks passed.'

@@ -1,5 +1,5 @@
 //! HTTPS transport for the Kokoro API. Response bodies and credentials never enter diagnostics.
-use crate::{Locale, VERSION};
+use crate::{metadata::Headers, Locale, VERSION};
 use curl::easy::{Easy, List};
 use serde_json::Value;
 use std::{env, io, time::Duration};
@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 pub enum Error {
     Message(&'static str),
+    Session(&'static str),
+    InvalidSelection,
     Http {
         status: u32,
         code: String,
@@ -23,23 +25,28 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::InvalidSelection => 2,
+            Self::Session(_) | Self::Http { status: 401, .. } => 4,
+            Self::Timeout | Self::Transport(_) | Self::Http { .. } => 5,
+            _ => 1,
+        }
+    }
     pub fn show(&self, l: &Locale) {
         match self {
-            Self::Reported => (),
-            Self::Transport(code) => eprintln!(
-                "{} (libcurl {code})",
-                l.tr("Unable to contact Kokoro or read or save local data.")
-            ),
+            Self::Reported | Self::InvalidSelection => (),
+            Self::Transport(code) => {
+                eprintln!("{} (libcurl {code})", l.tr("Unable to contact Kokoro."))
+            }
             Self::Http { status, .. } => eprintln!(
                 "{}",
                 l.tr("Kokoro returned HTTP {status}.")
                     .replace("{status}", &status.to_string())
             ),
-            Self::Message(key) => eprintln!("{}", l.tr(key)),
-            _ => eprintln!(
-                "{}",
-                l.tr("Unable to contact Kokoro or read or save local data.")
-            ),
+            Self::Session(key) | Self::Message(key) => eprintln!("{}", l.tr(key)),
+            Self::Timeout => eprintln!("{}", l.tr("Kokoro request timed out.")),
+            Self::Local => eprintln!("{}", l.tr("Could not read or save local data.")),
         }
     }
 }
@@ -97,13 +104,18 @@ pub enum Format {
     Empty,
 }
 
+pub struct Response {
+    pub body: Vec<u8>,
+    pub headers: Headers,
+}
+
 pub fn request(
     url: &str,
     body: &Body,
     token: Option<&str>,
     format: Format,
     timeout: Duration,
-) -> Result<Vec<u8>> {
+) -> Result<Response> {
     let mut easy = Easy::new();
     easy.url(url)?;
     easy.useragent(&format!("KokoroBox-CLI/{VERSION} (mihomo)"))?;
@@ -140,12 +152,20 @@ pub fn request(
     };
     let mut bytes = Vec::new();
     let mut oversized = false;
+    let mut metadata = Headers::default();
     let mut retry = 0;
     let result = {
         let mut transfer = easy.transfer();
         transfer.header_function(|line| {
             if let Ok(line) = std::str::from_utf8(line) {
-                if let Some((name, value)) = line.split_once(':') {
+                if line.starts_with("HTTP/") {
+                    // Ignore headers from a proxy CONNECT or interim response.
+                    metadata = Headers::default();
+                    retry = 0;
+                } else if let Some((name, value)) = line.split_once(':') {
+                    if matches!(format, Format::Profile) {
+                        metadata.parse(name, value.trim());
+                    }
                     if name.eq_ignore_ascii_case("Retry-After") {
                         let value = value.trim();
                         if value.len() <= 9 {
@@ -203,10 +223,13 @@ pub fn request(
             return Err(Error::Message("Invalid or oversized Kokoro profile."));
         }
     }
-    Ok(bytes)
+    Ok(Response {
+        body: bytes,
+        headers: metadata,
+    })
 }
-pub fn object(bytes: &[u8]) -> Result<Value> {
-    serde_json::from_slice::<Value>(bytes)
+pub fn object(response: &Response) -> Result<Value> {
+    serde_json::from_slice::<Value>(&response.body)
         .ok()
         .filter(Value::is_object)
         .ok_or(Error::Message("Invalid Kokoro response."))

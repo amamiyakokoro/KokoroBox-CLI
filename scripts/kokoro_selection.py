@@ -1,4 +1,4 @@
-"""Interactive selection from Kokoro's account-specific subscription options."""
+"""Shared validation for interactive and scripted Kokoro subscription changes."""
 import json
 from pathlib import Path
 import sys
@@ -14,7 +14,7 @@ def answer(prompt):
     try:
         value = input(prompt).strip()
     except EOFError:
-        raise Cancelled from None
+        raise KokoroError(tr("Input ended before saving. Use kokorobox subscription set for scripts.")) from None
     if value.lower() == "q":
         raise Cancelled
     return value
@@ -53,7 +53,11 @@ def label(value):
     return value
 
 
-def select_settings(options, saved):
+class InvalidSelection(KokoroError):
+    pass
+
+
+def select_settings(options, saved, patch=None):
     if not any(row["value"] == "mihomo" for row in options["formats"]):
         raise KokoroError(tr("This account has no Mihomo format."))
     prefs = {**options["defaults"], **saved}
@@ -80,6 +84,33 @@ def select_settings(options, saved):
         if key in ("rule_source", "final_route"):
             return [(label(v), v) for v in options[key + "s"]]
         return toggle
+
+    if patch is not None:
+        # Explicit values always win or fail. Only recompute an omitted dependent
+        # field when the parent selection was changed by this command.
+        prefs.update(patch)
+        for key, title in FIELDS.items():
+            value = prefs.get(key)
+            if key == "profile_update_hours":
+                if type(value) is int and low <= value <= high:
+                    continue
+            else:
+                allowed = dict(choices(key))
+                if any(type(v) is type(value) and v == value for v in allowed):
+                    prefs[key] = value
+                    continue
+                if key not in patch and allowed:
+                    if key == "isp" and "plan" in patch:
+                        prefs[key] = None
+                        continue
+                    if key == "mode" and "protocol" in patch:
+                        prefs[key] = "relay"
+                        continue
+                    if key == "plan" and value is None and key not in saved:
+                        prefs[key] = next(iter(allowed))
+                        continue
+            raise InvalidSelection(tr("Invalid {field}. Run kokorobox subscription options.").format(field=tr(title)))
+        return {key: prefs[key] for key in FIELDS}
 
     def edit(key, *, repair_only=False):
         value = prefs.get(key)
@@ -133,10 +164,13 @@ def select_settings(options, saved):
 if __name__ == "__main__":
     try:
         data = json.loads(Path(sys.argv[1]).read_text())
-        selected = select_settings(data["options"], data["saved"])
+        selected = select_settings(data["options"], data["saved"], data.get("patch"))
         Path(sys.argv[2]).write_text(json.dumps(selected))
     except Cancelled:
         pass
+    except InvalidSelection as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(2)
     except KokoroError as exc:
         sys.exit(str(exc))
     except (KeyError, TypeError, ValueError):

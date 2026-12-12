@@ -1,5 +1,5 @@
 use crate::api::{self, Body, Error, Format, Result, API};
-use crate::{auth, Locale, ROOT};
+use crate::{auth, metadata, status, Locale, ROOT};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-fn lock(store: &Path) -> Result<File> {
+pub(crate) fn lock(store: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .append(true)
         .create(true)
@@ -18,19 +18,6 @@ fn lock(store: &Path) -> Result<File> {
         .open(store.join("lock"))?;
     fs2::FileExt::lock_exclusive(&file)?;
     Ok(file)
-}
-fn read_object(path: &Path) -> Result<Value> {
-    match File::open(path) {
-        Ok(f) => {
-            let data: Value = serde_json::from_reader(f)?;
-            if !data.is_object() {
-                return Err(Error::Local);
-            }
-            Ok(data)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.into()),
-    }
 }
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     OpenOptions::new()
@@ -53,18 +40,14 @@ struct Edit {
     before: Value,
     after: Value,
 }
-fn edit(l: &Locale, store: &Path) -> Result<Option<Edit>> {
+fn edit(l: &Locale, store: &Path, patch: Option<Value>) -> Result<Option<Edit>> {
     let (owner, before, options) = {
         let _lock = lock(store)?;
         let user = auth::account()?;
         let owner = user["osu_id"].as_str().ok_or(Error::Local)?.to_owned();
-        let saved = read_object(&store.join("current/selections.json"))?;
+        let saved = metadata::read(&store.join("current/selections.json"))?;
         let before = saved.get(&owner).cloned().unwrap_or_else(|| json!({}));
-        let options = api::object(&auth::authorized(
-            &format!("{API}/subscription/options"),
-            &Body::Get,
-            Format::Json,
-        )?)?;
+        let options = fetch_options()?;
         (owner, before, options)
     };
     // The terminal stays attached to the editor, while unattended sync is free to run.
@@ -73,15 +56,18 @@ fn edit(l: &Locale, store: &Path) -> Result<Option<Edit>> {
     let output = temp.path().join("selection");
     write_private(
         &input,
-        &serde_json::to_vec(&json!({"options":options,"saved":before}))?,
+        &serde_json::to_vec(&json!({"options":options,"saved":before,"patch":patch}))?,
     )?;
-    if !backend(l, "kokoro_selection.py")
+    let result = backend(l, "kokoro_selection.py")
         .arg(&input)
         .arg(&output)
-        .status()?
-        .success()
-    {
-        return Err(Error::Reported);
+        .status()?;
+    if !result.success() {
+        return Err(if result.code() == Some(2) {
+            Error::InvalidSelection
+        } else {
+            Error::Reported
+        });
     }
     if !output.try_exists()? {
         return Ok(None);
@@ -89,14 +75,14 @@ fn edit(l: &Locale, store: &Path) -> Result<Option<Edit>> {
     Ok(Some(Edit {
         owner,
         before,
-        after: read_object(&output)?,
+        after: metadata::read(&output)?,
     }))
 }
 
 fn query(url: &str) -> form_urlencoded::Parse<'_> {
     form_urlencoded::parse(url.split_once('?').map_or("", |(_, q)| q).as_bytes())
 }
-fn external(url: &str) -> Result<Vec<u8>> {
+fn external(url: &str) -> Result<api::Response> {
     let mut uuid = query(url).filter(|(k, _)| k == "uuid");
     let mut client = query(url).filter(|(k, _)| k == "client");
     if !api::endpoint(url, "/api/config")
@@ -117,7 +103,7 @@ fn external(url: &str) -> Result<Vec<u8>> {
         Duration::from_secs(30),
     )
 }
-fn account_profile(settings: Option<&Value>) -> Result<(Vec<u8>, String)> {
+fn account_profile(settings: Option<&Value>) -> Result<(api::Response, String)> {
     let mut params = settings.cloned().unwrap_or_else(|| json!({}));
     params
         .as_object_mut()
@@ -150,13 +136,18 @@ fn account_profile(settings: Option<&Value>) -> Result<(Vec<u8>, String)> {
     ))
 }
 
-fn update(l: &Locale, store: &Path, imported: Option<String>, edit: Option<Edit>) -> Result<bool> {
+fn update(
+    l: &Locale,
+    store: &Path,
+    imported: Option<String>,
+    edit: Option<Edit>,
+) -> Result<(metadata::Headers, bool)> {
     let profile = Path::new(ROOT).join("yamls/config.yaml");
     let active =
         fs::read_link(&profile).is_ok_and(|v| v == Path::new(".kokoro/current/config.yaml"));
     let current = store.join("current");
     let old_info = if active {
-        read_object(&current.join("active.json"))?
+        metadata::read(&current.join("active.json"))?
     } else {
         json!({})
     };
@@ -174,13 +165,13 @@ fn update(l: &Locale, store: &Path, imported: Option<String>, edit: Option<Edit>
             ));
         }
     }
-    let mut saved = read_object(&current.join("selections.json"))?;
+    let mut saved = metadata::read(&current.join("selections.json"))?;
     let mut changed_selection = false;
-    let (bytes, resolved, mut info) = if let Some(link) = &url {
+    let (response, resolved, mut info) = if let Some(link) = &url {
         (external(link)?, link.clone(), json!({"source":"external"}))
     } else {
         if !Path::new(ROOT).join(auth::SESSION).try_exists()? {
-            return Err(Error::Message(if active {
+            return Err(Error::Session(if active {
                 "Sign in with kokorobox login to refresh this account profile."
             } else {
                 "Run kokorobox login or kokorobox subscribe first."
@@ -207,40 +198,72 @@ fn update(l: &Locale, store: &Path, imported: Option<String>, edit: Option<Edit>
             changed_selection = before != edit.after;
             saved[owner] = edit.after;
         }
-        let (bytes, resolved) = account_profile(saved.get(owner))?;
+        let (response, resolved) = account_profile(saved.get(owner))?;
         (
-            bytes,
+            response,
             resolved,
             json!({"source":"account","account_id":owner}),
         )
     };
     let settings = info["account_id"].as_str().and_then(|id| saved.get(id));
-    for key in ["plan", "protocol", "rule_source"] {
-        let field = if url.is_some() && key == "rule_source" {
-            "rule"
-        } else {
-            key
-        };
-        let value = query(&resolved)
-            .find(|(k, v)| k == field && !v.is_empty())
-            .map(|(_, v)| v.into_owned())
-            .or_else(|| settings.and_then(|v| v[key].as_str()).map(str::to_owned));
-        if let Some(s) = value.filter(|s| !s.chars().any(char::is_control)) {
-            info[key] = json!(s);
+    for key in metadata::FIELDS {
+        if let Some(value) = settings.and_then(|s| s.get(key)) {
+            info[key] = value.clone();
+        }
+    }
+    // URLs can carry credentials. Persist only recognized preference fields.
+    for (field, value) in query(&resolved) {
+        if value.is_empty() || value.chars().any(char::is_control) {
+            continue;
+        }
+        let value = value.as_ref();
+        match field.as_ref() {
+            key @ ("plan" | "protocol" | "isp" | "mode" | "rule_source" | "final_route") => {
+                info[key] = json!(value)
+            }
+            "rule" if url.is_some() => info["rule_source"] = json!(value),
+            "match" if url.is_some() => {
+                info["final_route"] = json!(if value == "direct" { "direct" } else { "proxy" })
+            }
+            "rule_update" if url.is_some() => {
+                info["rule_provider_auto_update"] = json!(value == "enable")
+            }
+            "rule_provider_auto_update" | "profile_update" => {
+                if let Ok(toggle) = value.parse::<bool>() {
+                    let key = if field == "profile_update" {
+                        "profile_auto_update"
+                    } else {
+                        "rule_provider_auto_update"
+                    };
+                    info[key] = json!(toggle);
+                }
+            }
+            "update" if url.is_some() && value == "off" => {
+                info["profile_auto_update"] = json!(false)
+            }
+            "profile_update_hours" | "update" => {
+                if let Some(hours) = value.parse::<u16>().ok().filter(|n| (1..=720).contains(n)) {
+                    info["profile_update_hours"] = json!(hours);
+                    if field == "update" {
+                        info["profile_auto_update"] = json!(true);
+                    }
+                }
+            }
+            _ => (),
         }
     }
     if active
         && !changed_selection
         && old_url == url
         && old_info == info
-        && fs::read(&profile)? == bytes
+        && fs::read(&profile)? == response.body
     {
-        return Ok(false);
+        return Ok((response.headers, false));
     }
     let stage = tempfile::Builder::new()
         .prefix("profile-")
         .tempdir_in(store)?;
-    write_private(&stage.path().join("config.yaml"), &bytes)?;
+    write_private(&stage.path().join("config.yaml"), &response.body)?;
     write_private(
         &stage.path().join("active.json"),
         &serde_json::to_vec(&info)?,
@@ -267,10 +290,151 @@ fn update(l: &Locale, store: &Path, imported: Option<String>, edit: Option<Edit>
     if !result?.success() {
         return Err(Error::Reported);
     }
-    Ok(true)
+    Ok((response.headers, true))
 }
 
-pub fn run(command: &str, l: &Locale) -> Result<()> {
+fn fetch_options() -> Result<Value> {
+    api::object(&auth::authorized(
+        &format!("{API}/subscription/options"),
+        &Body::Get,
+        Format::Json,
+    )?)
+}
+
+fn label(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+}
+
+// Expose only the fields needed for "subscription set", never arbitrary API data.
+fn options(l: &Locale, json: bool) -> Result<()> {
+    let opts = fetch_options()?;
+    let invalid = || Error::Message("Invalid Kokoro subscription options.");
+    let array = |key: &str| opts[key].as_array().ok_or_else(invalid);
+    if !array("formats")?.iter().any(|row| row["value"] == "mihomo") {
+        return Err(Error::Message("This account has no Mihomo format."));
+    }
+    let plans = array("plans")?
+        .iter()
+        .map(|plan| {
+            let name = label(&plan["name"]).ok_or_else(invalid)?;
+            let isps: Vec<_> = plan["supported_isps"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .filter_map(label)
+                .collect();
+            Ok(json!({"name":name, "supported_isps": isps}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let protocols = array("protocols")?
+        .iter()
+        .map(|row| {
+            let key = label(&row["value"]).ok_or_else(invalid)?;
+            Ok(json!({"value": key, "supports_direct": row["supports_direct"] == true}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let isps: Vec<_> = array("isps")?
+        .iter()
+        .filter_map(|v| label(&v["value"]))
+        .collect();
+    let sources: Vec<_> = array("rule_sources")?.iter().filter_map(label).collect();
+    let routes: Vec<_> = array("final_routes")?.iter().filter_map(label).collect();
+    let min = opts["profile_update"]["min_hours"]
+        .as_u64()
+        .ok_or_else(invalid)?;
+    let max = opts["profile_update"]["max_hours"]
+        .as_u64()
+        .ok_or_else(invalid)?;
+    if json {
+        println!(
+            "{}",
+            json!({
+                "plans": plans, "protocols": protocols, "isps":isps,
+                "rule_sources": sources, "final_routes":routes,
+                "profile_update":{"min_hours":min,"max_hours":max}
+            })
+        );
+    } else {
+        for plan in plans {
+            let supported = plan["supported_isps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(label)
+                .filter(|v| *v != "all")
+                .collect::<Vec<_>>();
+            let extra = if supported.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", supported.join(", "))
+            };
+            println!(
+                "{}  {}  (ISP: default{extra})",
+                l.tr("Plan"),
+                plan["name"].as_str().unwrap()
+            );
+        }
+        for protocol in protocols {
+            let modes = if protocol["supports_direct"] == true {
+                "relay, direct"
+            } else {
+                "relay"
+            };
+            println!(
+                "{}  {}  ({modes})",
+                l.tr("Protocol"),
+                protocol["value"].as_str().unwrap()
+            );
+        }
+        println!("{}  {}", l.tr("Rule source"), sources.join(", "));
+        println!("{}  {}", l.tr("Final route"), routes.join(", "));
+        println!("{}  {min}–{max}", l.tr("Update interval (hours)"));
+    }
+    Ok(())
+}
+
+pub(crate) fn snapshot() -> io::Result<Value> {
+    let mut data = metadata::snapshot(Path::new(ROOT))?;
+    data["schedule"] = Command::new("python3")
+        .current_dir(ROOT)
+        .args(["schedule.py", "show", "--json"])
+        .output()
+        .ok()
+        .filter(|r| r.status.success())
+        .and_then(|r| serde_json::from_slice(&r.stdout).ok())
+        .unwrap_or(Value::Null);
+    Ok(data)
+}
+
+fn whoami(json: bool) -> Result<()> {
+    let user = auth::account()?;
+    let id = user["osu_id"].as_str().ok_or(Error::Local)?;
+    let name = label(&user["username"]);
+    if json {
+        println!("{}", json!({"osu_id": id, "username": name}));
+    } else if let Some(name) = name {
+        println!("{name} (osu! {id})");
+    } else {
+        println!("osu! {id}");
+    }
+    Ok(())
+}
+
+pub fn run(command: &str, l: &Locale, json: bool, patch: Option<Value>) -> Result<()> {
+    if command == "show" {
+        let data = snapshot()?;
+        if json {
+            println!("{data}");
+        } else {
+            let mut out = Vec::new();
+            status::write_subscription(&mut out, l, &data)?;
+            io::stdout().lock().write_all(&out)?;
+        }
+        return Ok(());
+    }
+
     let store = Path::new(ROOT).join("yamls/.kokoro");
     fs::DirBuilder::new()
         .recursive(true)
@@ -278,53 +442,82 @@ pub fn run(command: &str, l: &Locale) -> Result<()> {
         .create(&store)?;
     let mut imported = None;
     let mut selected = None;
-    if command == "subscribe" {
-        let input = if io::stdin().is_terminal() {
-            rpassword::prompt_password(l.tr("Kokoro Mihomo subscription URL: "))?
-        } else {
-            let mut s = String::new();
-            io::stdin().read_line(&mut s)?;
-            s.trim_end_matches(['\r', '\n']).to_owned()
-        };
-        imported = Some(input);
-    } else if command == "select" {
-        selected = edit(l, &store)?;
-        if selected.is_none() {
-            println!("{}", l.tr("Selection cancelled."));
+    match command {
+        "login" => {
+            auth::login(l, &store)?;
+            println!(
+                "{}",
+                l.tr("Signed in. Use kokorobox select to switch to an account subscription.")
+            );
             return Ok(());
+        }
+        "subscribe" => {
+            let input = if io::stdin().is_terminal() {
+                rpassword::prompt_password(l.tr("Kokoro Mihomo subscription URL: "))?
+            } else {
+                let mut s = String::new();
+                io::stdin().read_line(&mut s)?;
+                s.trim_end_matches(['\r', '\n']).to_owned()
+            };
+            imported = Some(input);
+        }
+        "select" | "set" => {
+            selected = edit(l, &store, patch)?;
+            if selected.is_none() {
+                if command == "set" {
+                    return Err(Error::Local);
+                }
+                println!("{}", l.tr("Selection cancelled."));
+                return Ok(());
+            }
+        }
+        "sync" => (),
+        _ => {
+            let _lock = lock(&store)?;
+            return match command {
+                "logout" => {
+                    auth::logout(&store)?;
+                    println!("{}", l.tr("Signed out."));
+                    Ok(())
+                }
+                "whoami" => whoami(json),
+                "options" => options(l, json),
+                _ => Err(Error::Message("Unknown Kokoro command.")),
+            };
         }
     }
     let _lock = lock(&store)?;
-    let message = match command {
-        "login" => {
-            auth::login(l)?;
-            "Signed in. Use kokorobox select to switch to an account subscription."
-        }
-        "logout" => {
-            auth::logout()?;
-            "Signed out."
-        }
-        "whoami" => {
-            let user = auth::account()?;
-            let id = user["osu_id"].as_str().ok_or(Error::Local)?;
-            if let Some(name) = user["username"]
-                .as_str()
-                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-            {
-                println!("{name} (osu! {id})");
-            } else {
-                println!("osu! {id}");
+    let (headers, changed) = match update(l, &store, imported, selected) {
+        Ok(result) => result,
+        Err(e) => {
+            // A rejected edit/import says nothing about the previously active subscription.
+            if command == "sync" {
+                let _ = metadata::record(&store, None);
             }
-            return Ok(());
+            return Err(e);
         }
-        _ => {
-            if update(l, &store, imported, selected)? {
+    };
+    let observation = metadata::record(&store, Some((&headers, changed)))?;
+    let state = &observation["state"];
+    if json {
+        println!(
+            "{}",
+            json!({"changed": changed, "state": state, "last_success_at":observation["last_success_at"]})
+        );
+    } else {
+        println!(
+            "{}",
+            l.tr(if changed {
                 "Subscription updated."
             } else {
                 "Profile is current."
-            }
+            })
+        );
+        match state.as_str() {
+            Some("expired") => eprintln!("{}", l.tr("Subscription expired.")),
+            Some("exhausted") => eprintln!("{}", l.tr("Subscription quota exhausted.")),
+            _ => (),
         }
-    };
-    println!("{}", l.tr(message));
+    }
     Ok(())
 }

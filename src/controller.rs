@@ -46,6 +46,21 @@ fn get(local: &Value, path: &str, timeout: Duration) -> io::Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+pub(crate) fn version(local: &Value, timeout: Duration) -> Option<String> {
+    let response = get(local, "/version", timeout).ok()?;
+    let version = response["version"].as_str()?;
+    (!version.is_empty() && version.len() <= 128 && !version.chars().any(char::is_control))
+        .then(|| version.to_owned())
+}
+
+// Only expose operational fields. /configs also contains credentials and network settings.
+pub(crate) fn proxy(local: &Value) -> Option<(u16, String)> {
+    let response = get(local, "/configs", Duration::from_millis(500)).ok()?;
+    let port = u16::try_from(response["mixed-port"].as_u64()?).ok()?;
+    let mode = response["mode"].as_str()?.to_ascii_lowercase();
+    matches!(mode.as_str(), "rule" | "global" | "direct").then_some((port, mode))
+}
+
 pub(crate) fn wait_ready() -> io::Result<()> {
     let local: Value =
         serde_json::from_reader(File::open(Path::new(ROOT).join("configs/client.json"))?)?;
@@ -55,13 +70,7 @@ pub(crate) fn wait_ready() -> io::Result<()> {
         if remaining < Duration::from_millis(1) {
             break;
         }
-        if status::running()
-            && get(
-                &local,
-                "/version",
-                remaining.min(Duration::from_millis(500)),
-            )
-            .is_ok_and(|v| v["version"].is_string())
+        if status::running() && version(&local, remaining.min(Duration::from_millis(500))).is_some()
         {
             return Ok(());
         }

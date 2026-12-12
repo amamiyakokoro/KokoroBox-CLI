@@ -1,9 +1,11 @@
-use crate::{Locale, ROOT, RUN};
-use serde_json::Value;
+use crate::{controller, subscription, Locale, ROOT, RUN};
+use serde_json::{json, Value};
 use std::{
     fs,
     io::{self, IsTerminal, Write},
+    net::{Ipv4Addr, TcpStream},
     path::Path,
+    time::Duration,
 };
 
 pub(crate) fn running() -> bool {
@@ -34,95 +36,476 @@ pub(crate) fn core_pid() -> Option<u32> {
     (cmd.split(|b| *b == 0).next()? == b"/etc/KokoroBox/mihomo").then_some(pid)
 }
 
-fn read_json(path: &Path) -> io::Result<Value> {
-    Ok(serde_json::from_reader(fs::File::open(path)?)?)
+fn uptime(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string("/proc/uptime").ok()?;
+    let elapsed: f64 = stat.split_whitespace().next()?.parse().ok()?;
+    // sysconf provides the unit of the start time in /proc/<pid>/stat.
+    let frequency = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if frequency <= 0 {
+        return None;
+    }
+    Some((elapsed - birth(pid)? as f64 / frequency as f64).max(0.0) as u64)
 }
 
-pub(crate) fn show(l: &Locale) -> io::Result<i32> {
-    let mut report = Vec::new();
-    let code = report_status(l, &mut report)?;
-    io::stdout().lock().write_all(&report)?;
-    Ok(code)
+struct Status {
+    live: bool,
+    uptime: Option<u64>,
+    version: Option<String>,
+    port: u16,
+    proxy: Option<(u16, String)>,
+    transparent: bool,
+    route: &'static str,
+    rules: Option<(usize, usize)>,
+    sub: Value,
 }
 
-fn report_status(l: &Locale, out: &mut Vec<u8>) -> io::Result<i32> {
-    let root = Path::new(ROOT);
-    let live = running();
-    let word = if live { "running" } else { "stopped" };
-    writeln!(
-        out,
-        "{}",
-        if io::stdout().is_terminal() {
+impl Status {
+    fn read(full: bool) -> io::Result<Self> {
+        let local: Value =
+            serde_json::from_reader(fs::File::open(Path::new(ROOT).join("configs/client.json"))?)?;
+        let port = local["port"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p != 0)
+            .ok_or_else(|| io::Error::other("Invalid proxy port"))?;
+        let pid = core_pid();
+        let live = pid.is_some();
+        let transparent = local["transparent"].as_bool() == Some(true);
+        let route = if !live {
+            if transparent {
+                "pending"
+            } else {
+                "off"
+            }
+        } else if transparent || Path::new(RUN).join("host-route").exists() {
+            if crate::routes::run("check").is_ok() {
+                "active"
+            } else {
+                "incomplete"
+            }
+        } else {
+            "off"
+        };
+        let version = if live {
+            controller::version(&local, Duration::from_millis(500))
+        } else {
+            None
+        };
+        // No provider list or full controller configuration on each menu redraw.
+        let details = full && version.is_some();
+        Ok(Self {
+            live,
+            uptime: pid.and_then(uptime),
+            version,
+            port,
+            transparent,
+            route,
+            proxy: details.then(|| controller::proxy(&local)).flatten(),
+            rules: details
+                .then(|| controller::provider_counts(&local))
+                .flatten(),
+            sub: if full {
+                subscription::snapshot()?
+            } else {
+                crate::metadata::snapshot(Path::new(ROOT))?
+            },
+        })
+    }
+
+    fn route_label(&self) -> &'static str {
+        match self.route {
+            "pending" => "On next start",
+            "active" => "Active",
+            "incomplete" => "Incomplete",
+            _ => "Off",
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "service": {"running": self.live, "ready": self.version.is_some(),
+                        "core": "mihomo", "version": self.version, "uptime_seconds": self.uptime},
+            "proxy": {"port": self.port, "mode": self.proxy.as_ref().map(|(_, m)| m),
+                      "transparent": self.transparent, "transparent_state": self.route},
+            "rules": self.rules.map(|(ready, total)| json!({"ready": ready, "total": total})),
+            "subscription": self.sub
+        })
+    }
+}
+
+fn remote(sub: &Value) -> bool {
+    matches!(sub["source"].as_str(), Some("account" | "external"))
+}
+
+fn source(sub: &Value) -> &'static str {
+    match sub["source"].as_str() {
+        Some("account") => "Kokoro account",
+        Some("external") => "External link",
+        Some("local") => "Local file",
+        _ => "None",
+    }
+}
+
+fn state(sub: &Value) -> &'static str {
+    match sub["state"].as_str() {
+        Some("active") => "Within limits",
+        Some("expired") => "Expired",
+        Some("exhausted") => "Quota exhausted",
+        _ => "Unknown",
+    }
+}
+
+fn bytes(n: u64) -> String {
+    let mut size = n as f64;
+    let mut unit = "B";
+    for next in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        if size < 1024.0 {
+            break;
+        }
+        size /= 1024.0;
+        unit = next;
+    }
+    if unit == "B" {
+        format!("{n} B")
+    } else {
+        format!("{size:.1} {unit}")
+    }
+}
+
+fn usage(sub: &Value, l: &Locale) -> String {
+    match (sub["used_bytes"].as_u64(), sub["total_bytes"].as_u64()) {
+        (Some(used), Some(0)) => format!("{} / {}", bytes(used), l.tr("Unlimited")),
+        (Some(used), Some(limit)) => format!("{} / {}", bytes(used), bytes(limit)),
+        _ => l.tr("Unknown").to_owned(),
+    }
+}
+
+fn timestamp(value: &Value, fallback: &str) -> String {
+    let Some(seconds) = value.as_u64().and_then(|n| libc::time_t::try_from(n).ok()) else {
+        return fallback.to_owned();
+    };
+    let mut date = std::mem::MaybeUninit::uninit();
+    // gmtime_r initializes date only on success. UTC is unambiguous across SSH hosts.
+    let date = unsafe {
+        if libc::gmtime_r(&seconds, date.as_mut_ptr()).is_null() {
+            return fallback.to_owned();
+        }
+        date.assume_init()
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        i64::from(date.tm_year) + 1900,
+        date.tm_mon + 1,
+        date.tm_mday,
+        date.tm_hour,
+        date.tm_min
+    )
+}
+
+fn schedule_label(schedule: &Value, l: &Locale) -> String {
+    let hours = schedule["interval_hours"].as_u64();
+    let text = match schedule["mode"].as_str() {
+        Some("fixed") => "Every {hours} h",
+        Some("follow") if hours.is_none() => "Paused until a subscription interval is available.",
+        Some("follow") => "Follow subscription (every {hours} h)",
+        Some("legacy") => "Custom cron",
+        Some("off") => "Off",
+        _ => "Unavailable",
+    };
+    l.tr(text)
+        .replace("{hours}", &hours.unwrap_or_default().to_string())
+}
+
+fn write_overview(out: &mut Vec<u8>, l: &Locale, sub: &Value) -> io::Result<()> {
+    let unknown = l.tr("Unknown");
+    let kind = l.tr(source(sub));
+    writeln!(out, "{}  {kind}", l.tr("Subscription source"))?;
+    if remote(sub) {
+        for (key, label) in [
+            ("plan", "Plan"),
+            ("protocol", "Protocol"),
+            ("rule_source", "Rule source"),
+        ] {
+            let value = sub[key].as_str().unwrap_or(l.tr("Default"));
+            writeln!(out, "{} {value}", l.tr(label))?;
+        }
+    }
+    let mut row = |key: &str, value: &str| writeln!(out, "{}  {value}", l.tr(key));
+    if remote(sub) {
+        row("Subscription state", l.tr(state(sub)))?;
+        row("Usage", &usage(sub, l))?;
+        let expiry = if sub["expires_at"].is_null() && sub["total_bytes"].is_u64() {
+            l.tr("No expiry")
+        } else {
+            unknown
+        };
+        row("Expires", &timestamp(&sub["expires_at"], expiry))?;
+    }
+    if let Some(result) = sub["last_result"].as_str() {
+        let label = match result {
+            "updated" => "Updated",
+            "unchanged" => "Unchanged",
+            "failed" => "Failed",
+            _ => "Unknown",
+        };
+        let attempted = timestamp(&sub["last_attempt_at"], unknown);
+        row("Last sync", &format!("{attempted} ({})", l.tr(label)))?;
+        if result == "failed" && !sub["last_success_at"].is_null() {
+            row(
+                "Last successful sync",
+                &timestamp(&sub["last_success_at"], unknown),
+            )?;
+        }
+    }
+    let schedule = &sub["schedule"];
+    row("Automatic sync", &schedule_label(schedule, l))?;
+    if !schedule["next_sync_at"].is_null() {
+        row("Next sync", &timestamp(&schedule["next_sync_at"], unknown))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_subscription(out: &mut Vec<u8>, l: &Locale, sub: &Value) -> io::Result<()> {
+    write_overview(out, l, sub)?;
+    if !remote(sub) {
+        return Ok(());
+    }
+    for (key, label) in [
+        ("isp", "ISP"),
+        ("mode", "Connection mode"),
+        ("final_route", "Final route"),
+        ("rule_provider_auto_update", "Rule provider updates"),
+        ("profile_auto_update", "Advertise a profile update interval"),
+        ("profile_update_hours", "Update interval (hours)"),
+        ("interval_hours", "Suggested interval (hours)"),
+    ] {
+        let value = match &sub[key] {
+            Value::Bool(b) => l.tr(if *b { "On" } else { "Off" }).to_owned(),
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ if key == "isp" => l.tr("Default").to_owned(),
+            _ if key == "interval_hours" => l.tr("None").to_owned(),
+            _ => l.tr("Unknown").to_owned(),
+        };
+        writeln!(out, "{}  {value}", l.tr(label))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn show(l: &Locale, json: bool) -> io::Result<i32> {
+    let status = Status::read(true)?;
+    let mut out = Vec::new();
+    if json {
+        writeln!(out, "{}", status.json())?;
+    } else {
+        let word = if status.live { "running" } else { "stopped" };
+        let word = if io::stdout().is_terminal() {
             l.tr(word)
         } else {
             word
-        }
-    )?;
-    let local = read_json(&root.join("configs/client.json"))?;
-    writeln!(out, "HTTP/SOCKS  127.0.0.1:{}", local["port"])?;
-    let enabled = local["transparent"].as_bool() == Some(true);
-    let route = if !live {
-        if enabled {
-            "On next start"
-        } else {
-            "Off"
-        }
-    } else if enabled || Path::new(RUN).join("host-route").exists() {
-        let active = crate::routes::run("check").is_ok();
-        if active {
-            "Active"
-        } else {
-            "Incomplete"
-        }
-    } else {
-        "Off"
-    };
-    writeln!(out, "{}  {}", l.tr("Local transparent proxy"), l.tr(route))?;
-    let current = root.join("yamls/.kokoro/current");
-    let profile = root.join("yamls/config.yaml");
-    if profile.is_file()
-        && fs::read_link(&profile).is_ok_and(|s| s == Path::new(".kokoro/current/config.yaml"))
-    {
-        let source = if current.join("url").is_file() {
-            "External link"
-        } else {
-            "Kokoro account"
         };
-        writeln!(out, "{}  {}", l.tr("Subscription source"), l.tr(source))?;
-        let meta = current.join("active.json");
-        if meta.is_file() {
-            let info = read_json(&meta)?;
-            for (key, label) in [
-                ("plan", "Plan"),
-                ("protocol", "Protocol"),
-                ("rule_source", "Rule source"),
-            ] {
+        writeln!(out, "{word}")?;
+        if status.live {
+            let version = status.version.as_deref().unwrap_or(l.tr("Unavailable"));
+            writeln!(out, "Mihomo  {version}")?;
+            if let Some(s) = status.uptime {
                 writeln!(
                     out,
-                    "{} {}",
-                    l.tr(label),
-                    info[key].as_str().unwrap_or(l.tr("Default"))
+                    "{}  {}d {:02}:{:02}:{:02}",
+                    l.tr("Uptime"),
+                    s / 86400,
+                    s / 3600 % 24,
+                    s / 60 % 60,
+                    s % 60
                 )?;
             }
         }
+        writeln!(out, "HTTP/SOCKS  127.0.0.1:{}", status.port)?;
+        if let Some((_, mode)) = &status.proxy {
+            writeln!(out, "{}  {mode}", l.tr("Proxy mode"))?;
+        }
+        let route = l.tr(status.route_label());
+        writeln!(out, "{}  {route}", l.tr("Local transparent proxy"))?;
+        write_overview(&mut out, l, &status.sub)?;
+        if status.live {
+            let label = l.tr("Rule sets with rules / total");
+            match status.rules {
+                Some((ready, total)) => writeln!(out, "{label}  {ready}/{total}"),
+                None => writeln!(out, "{label}  {}", l.tr("Unavailable")),
+            }?;
+        }
+    }
+    io::stdout().lock().write_all(&out)?;
+    Ok(if status.live { 0 } else { 3 })
+}
+
+pub(crate) fn summary(l: &Locale) -> io::Result<i32> {
+    let status = Status::read(false)?;
+    let sub = &status.sub;
+    let core = match &status.version {
+        Some(v) => format!("{} · Mihomo {v}", l.tr("running")),
+        None if status.live => l.tr("Controller unavailable").to_owned(),
+        None => l.tr("stopped").to_owned(),
+    };
+    println!(
+        "  {core} · 127.0.0.1:{} · TUN {}",
+        status.port,
+        l.tr(status.route_label())
+    );
+    if remote(sub) {
+        let plan = sub["plan"].as_str().unwrap_or(l.tr(source(sub)));
+        let protocol = sub["protocol"].as_str().unwrap_or(l.tr("Default"));
+        println!("  {plan} · {protocol} · {}", l.tr(state(sub)));
+        if sub["used_bytes"].is_u64() {
+            let mut line = format!("  {}  {}", l.tr("Usage"), usage(sub, l));
+            if !sub["expires_at"].is_null() {
+                let expiry = timestamp(&sub["expires_at"], l.tr("Unknown"));
+                line.push_str(&format!(" · {}  {expiry}", l.tr("Expires")));
+            }
+            println!("{line}");
+        }
+        if sub["last_result"] == "failed" {
+            println!("  {}  {}", l.tr("Last sync"), l.tr("Failed"));
+        }
     } else {
+        println!("  {}  {}", l.tr("Subscription source"), l.tr(source(sub)));
+    }
+    Ok(0)
+}
+
+// A missing measurement is different from an expired subscription. Local profiles
+// have no quota, and a disabled transparent proxy does not need a TUN device.
+fn subscription_ok(sub: &Value) -> Option<bool> {
+    match sub["source"].as_str() {
+        Some("local") => Some(true),
+        Some("account" | "external") => match sub["state"].as_str() {
+            Some("active") => Some(true),
+            Some("expired" | "exhausted") => Some(false),
+            _ => None,
+        },
+        _ => Some(false),
+    }
+}
+
+pub(crate) fn doctor(l: &Locale, json: bool) -> io::Result<i32> {
+    let status = Status::read(true)?;
+    let local = (Ipv4Addr::LOCALHOST, status.port).into();
+    let listening = status
+        .proxy
+        .as_ref()
+        .is_some_and(|(port, _)| *port == status.port)
+        && TcpStream::connect_timeout(&local, Duration::from_millis(500)).is_ok();
+    let sub = &status.sub;
+    let checks = [
+        ("core", "Mihomo", Some(status.live)),
+        ("controller", "Controller", Some(status.version.is_some())),
+        ("subscription", "Subscription", subscription_ok(sub)),
+        ("proxy", "HTTP/SOCKS", Some(listening)),
+        (
+            "rules",
+            "Rule providers",
+            Some(status.rules.is_some_and(|(n, total)| n == total)),
+        ),
+        (
+            "transparent",
+            "Local transparent proxy",
+            Some(matches!(
+                (status.transparent, status.route),
+                (true, "active") | (false, "off")
+            )),
+        ),
+        (
+            "sync",
+            "Last sync",
+            sub["last_result"].as_str().map(|result| result != "failed"),
+        ),
+    ];
+    let healthy = !checks.iter().any(|(_, _, ok)| *ok == Some(false));
+    let mut out = Vec::new();
+    if json {
+        let mut results = json!({});
+        for (name, _, ok) in checks {
+            results[name] = json!(ok);
+        }
         writeln!(
             out,
-            "{}  {}",
-            l.tr("Subscription source"),
-            l.tr(if profile.is_file() {
-                "Local file"
-            } else {
-                "None"
-            })
+            "{}",
+            json!({"healthy":healthy, "checks":results, "subscription_state":sub["state"]})
         )?;
+    } else {
+        for (name, label, ok) in checks {
+            let marker = match ok {
+                Some(true) => "[OK]",
+                Some(false) => "[!!]",
+                None => "[--]",
+            };
+            write!(out, "{marker} {}", l.tr(label))?;
+            if name == "subscription" {
+                let detail = if remote(sub) { state(sub) } else { source(sub) };
+                write!(out, "  {}", l.tr(detail))?;
+            } else if name == "transparent" {
+                write!(out, "  {}", l.tr(status.route_label()))?;
+            }
+            writeln!(out)?;
+        }
+        if !healthy {
+            let hint = if sub["source"] == "none" {
+                "Run kokorobox login or kokorobox subscribe first."
+            } else if sub["last_result"] == "failed"
+                || matches!(sub["state"].as_str(), Some("expired" | "exhausted"))
+            {
+                "Check your subscription and run kokorobox sync."
+            } else if !status.live {
+                "Run kokorobox start to start Mihomo."
+            } else {
+                "Check kokorobox status and kokorobox logs for details."
+            };
+            writeln!(out, "{}", l.tr(hint))?;
+        }
     }
-    if live {
-        let label = l.tr("Rule sets with rules / total");
-        match crate::controller::provider_counts(&local) {
-            Some((ready, total)) => writeln!(out, "{label}  {ready}/{total}"),
-            None => writeln!(out, "{label}  {}", l.tr("Unavailable")),
-        }?;
+    io::stdout().lock().write_all(&out)?;
+    Ok(i32::from(!healthy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_quota_is_neither_unlimited_nor_expired() {
+        let l = Locale {
+            code: "en",
+            messages: json!({}),
+        };
+        let mut sub = json!({"source":"external","state":"unknown"});
+        assert_eq!(subscription_ok(&sub), None);
+        assert_eq!(usage(&sub, &l), "Unknown");
+        sub["state"] = json!("active");
+        sub["used_bytes"] = json!(1_073_741_824);
+        sub["total_bytes"] = json!(0);
+        assert_eq!(subscription_ok(&sub), Some(true));
+        assert_eq!(usage(&sub, &l), "1.0 GiB / Unlimited");
+        for state in ["exhausted", "expired"] {
+            sub["state"] = json!(state);
+            assert_eq!(subscription_ok(&sub), Some(false));
+        }
     }
-    Ok(if live { 0 } else { 3 })
+
+    #[test]
+    fn requested_and_effective_intervals_are_distinct() {
+        let l = Locale {
+            code: "en",
+            messages: json!({}),
+        };
+        let sub = json!({"source":"account","profile_update_hours":12,"interval_hours":24,
+                         "schedule":{"mode":"fixed","interval_hours":6,"next_sync_at":86400}});
+        let mut out = Vec::new();
+        write_subscription(&mut out, &l, &sub).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Update interval (hours)  12"));
+        assert!(text.contains("Suggested interval (hours)  24"));
+        assert!(text.contains("Automatic sync  Every 6 h"));
+        assert!(text.contains("Next sync  1970-01-02 00:00 UTC"));
+        assert!(text.contains("Expires  Unknown"));
+    }
 }

@@ -25,34 +25,63 @@ case ${1:-} in
     ""|-l) ;;
     *) exec /usr/local/bin/kokorobox "$@" ;;
 esac
+cli() { /usr/local/bin/kokorobox "$@"; }
 subscriptions() {
     while true; do
-        printf '\n%s\n' "$MENU_MAIN_1" "l) $LOGIN" "w) $WHO" "o) $LOGOUT" "p) $SELECT" "k) $IMPORT" "s) $SYNC" "0) $BACK"
+        printf '%s\n' "" "$MENU_MAIN_1" \
+            "l) $LOGIN" "w) $WHO" "o) $LOGOUT" \
+            "v) $SHOW_SUBSCRIPTION" "p) $SELECT" "k) $IMPORT" "s) $SYNC" "0) $BACK"
         read -rp '> ' choice || return
         case $choice in
-            l) /usr/local/bin/kokorobox login ;; w) /usr/local/bin/kokorobox whoami ;; o) /usr/local/bin/kokorobox logout ;;
-            k) /usr/local/bin/kokorobox subscribe ;; p) /usr/local/bin/kokorobox select ;; s) /usr/local/bin/kokorobox sync ;; 0|"") return ;;
+            l) cli login ;;
+            w) cli whoami ;;
+            o) cli logout ;;
+            v) cli subscription show ;;
+            p) cli select ;;
+            k) cli subscribe ;;
+            s) cli sync ;;
+            0|"") return ;;
         esac
     done
 }
 settings_menu() {
+    local hours
     while true; do
-        printf '\n%s\n' "$SETTINGS" "1) $HOST_MODE ($ON)" "2) $HOST_MODE ($OFF)" "3) $AUTO ($ON)" "4) $AUTO ($OFF)" "b) $LANGUAGE" "0) $BACK"
+        printf '%s\n' "" "$SETTINGS" \
+            "1) $HOST_MODE ($ON)" "2) $HOST_MODE ($OFF)" \
+            "3) $AUTO_HOURLY" "4) $AUTO_OFF" "5) $AUTO_FOLLOW" "6) $AUTO_CUSTOM" \
+            "b) $LANGUAGE" "0) $BACK"
         read -rp '> ' choice || return
         case $choice in
-            1) /usr/local/bin/kokorobox transparent on ;; 2) /usr/local/bin/kokorobox transparent off ;;
-            3) /usr/local/bin/kokorobox auto-sync on ;; 4) /usr/local/bin/kokorobox auto-sync off ;;
+            1) cli transparent on ;;
+            2) cli transparent off ;;
+            3) cli auto-sync on ;;
+            4) cli auto-sync off ;;
+            5) cli auto-sync on --follow ;;
+            6) read -rp "$HOURS > " hours || return
+               [[ -z $hours ]] || cli auto-sync on --hours "$hours" ;;
             b) picked=$(choose_language "$BACK") && save_language "$lang_file" "$picked" && catalog ;;
             0|"") return ;;
         esac
     done
 }
 while true; do
-    printf '\nKokoroBox-CLI\n%s\n' "1) $MENU_MAIN_1"
-    printf '%s\n' "2) $MENU_MAIN_2" "3) $SETTINGS" "4) $STOP" "5) $STATUS" "6) $LOGS" "7) $TEST" "0) $EXIT"
+    printf '\nKokoroBox-CLI v%s\n' "$(<version)"
+    if [[ -t 0 && -t 1 ]]; then
+        cli --summary
+    fi
+    printf '%s\n' "" "1) $MENU_MAIN_1" "2) $MENU_MAIN_2" "3) $SETTINGS" "4) $STOP" \
+        "5) $STATUS" "6) $LOGS" "7) $TEST" "8) $DOCTOR" "0) $EXIT"
     read -rp '> ' choice || exit 0
     case $choice in
-        1) subscriptions ;; 2) if [[ -s yamls/config.yaml ]]; then /usr/local/bin/kokorobox restart; else subscriptions; fi ;;
-        3) settings_menu ;; 4) /usr/local/bin/kokorobox stop ;; 5) /usr/local/bin/kokorobox status ;; 6) /usr/local/bin/kokorobox logs ;; 7) /usr/local/bin/kokorobox test ;; 0|"") exit 0 ;;
+        1) subscriptions ;;
+        2) if [[ -s yamls/config.yaml ]]; then cli restart; else subscriptions; fi ;;
+        3) settings_menu ;;
+        4) cli stop ;;
+        5) cli status ;;
+        6) cli logs ;;
+        7) cli test ;;
+        8) cli doctor ;;
+        0|"") exit 0 ;;
     esac
 done

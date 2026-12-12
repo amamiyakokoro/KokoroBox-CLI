@@ -1,7 +1,9 @@
 //! GNU/Linux entry point. Service and subscription backends inherit the original TTY and exit status.
 mod api;
 mod auth;
+mod cli;
 mod controller;
+mod metadata;
 mod routes;
 mod service;
 mod status;
@@ -59,35 +61,10 @@ impl Locale {
     }
 }
 
-fn help(l: &Locale) {
-    println!(
-        "kokorobox                         {}",
-        l.tr("Interactive menu")
-    );
-    println!("kokorobox login | whoami | logout | select | subscribe | sync");
-    println!("kokorobox start | restart | stop | status | logs | test");
-    println!(
-        "kokorobox transparent on|off      {}",
-        l.tr("Local transparent proxy")
-    );
-    println!(
-        "kokorobox auto-sync on|off|show   {}",
-        l.tr("Automatic hourly sync")
-    );
-    println!("kokorobox uninstall");
-}
-
-fn dispatch(args: &[&str], l: &Locale) -> io::Result<i32> {
-    match args {
-        ["--version"] => {
-            println!("kokorobox {VERSION}");
-            return Ok(0);
-        }
-        ["-h" | "--help" | "help"] => {
-            help(l);
-            return Ok(0);
-        }
-        _ => {}
+fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
+    if args.subcommand_name() == Some("version") {
+        println!("kokorobox {VERSION}");
+        return Ok(0);
     }
     if unsafe { libc::geteuid() } != 0 {
         eprintln!("{}", l.tr("Run with sudo to manage KokoroBox-CLI."));
@@ -98,41 +75,80 @@ fn dispatch(args: &[&str], l: &Locale) -> io::Result<i32> {
         .recursive(true)
         .mode(0o700)
         .create(RUN)?;
-    let mut cmd = match args {
-        [] | ["-l"] | ["-u" | "uninstall"] => {
+
+    if let Some(hook) = args.get_one::<String>("service") {
+        return service::dispatch(&["--service", hook], l);
+    }
+    if let Some(op) = args.get_one::<String>("host-route") {
+        routes::run(op)?;
+        return Ok(0);
+    }
+    if args.get_flag("core-running") {
+        return Ok(if status::running() { 0 } else { 1 });
+    }
+    if args.get_flag("summary") {
+        return status::summary(l);
+    }
+
+    let mut cmd = match args.subcommand() {
+        None | Some(("uninstall", _)) => {
             let mut c = Command::new("./menu.sh");
-            c.args(args);
+            if args.get_flag("remove") || args.subcommand_name() == Some("uninstall") {
+                c.arg("uninstall");
+            } else if args.get_flag("menu") {
+                c.arg("-l");
+            }
             c
         }
-        [op @ ("login" | "whoami" | "logout" | "select" | "subscribe" | "sync")] => {
-            return Ok(match subscription::run(op, l) {
+        Some((
+            op @ ("login" | "whoami" | "logout" | "select" | "subscribe" | "sync" | "subscription"),
+            m,
+        )) => {
+            let (op, m) = if op == "subscription" {
+                m.subcommand().unwrap()
+            } else {
+                (op, m)
+            };
+            let op = if op == "import" { "subscribe" } else { op };
+            let json =
+                matches!(op, "whoami" | "show" | "set" | "options" | "sync") && m.get_flag("json");
+            let patch = (op == "set").then(|| cli::patch(m));
+            return Ok(match subscription::run(op, l, json, patch) {
                 Ok(()) => 0,
                 Err(e) => {
                     e.show(l);
-                    1
+                    e.exit_code()
                 }
             });
         }
-        ["start" | "stop" | "restart"]
-        | ["transparent", "on" | "off"]
-        | ["--service", "prepare" | "run-core" | "supervise" | "openrc-core"] => {
-            return service::dispatch(args, l);
+        Some((op @ ("start" | "stop" | "restart"), _)) => return service::dispatch(&[op], l),
+        Some(("transparent", m)) => {
+            return service::dispatch(&["transparent", m.subcommand_name().unwrap()], l)
         }
-        ["--host-route", op @ ("start" | "stop" | "refresh" | "check")] => {
-            routes::run(op)?;
-            return Ok(0);
-        }
-        ["auto-sync"] | ["auto-sync", "on" | "off" | "show"] => {
+        Some(("auto-sync", m)) => {
             let mut c = Command::new("python3");
-            c.args(["schedule.py", args.get(1).unwrap_or(&"show")]);
+            c.args(["schedule.py", m.subcommand_name().unwrap_or("show")]);
+            match m.subcommand() {
+                Some(("on", on)) => {
+                    if let Some(hours) = on.get_one::<u16>("hours") {
+                        c.arg("--hours").arg(hours.to_string());
+                    } else if on.get_flag("follow") {
+                        c.arg("--follow");
+                    }
+                }
+                Some(("show", show)) if show.get_flag("json") => {
+                    c.arg("--json");
+                }
+                _ => {}
+            }
             c
         }
-        ["test"] => {
+        Some(("test", _)) => {
             let mut c = Command::new("python3");
             c.args(["runtime.py", "probe"]);
             c
         }
-        ["logs"] => {
+        Some(("logs", _)) => {
             let log = Path::new(RUN).join("core.log");
             if !log.exists() {
                 println!("{}", l.tr("No local log yet."));
@@ -142,24 +158,21 @@ fn dispatch(args: &[&str], l: &Locale) -> io::Result<i32> {
             c.args(["-n", "60"]).arg(log);
             c
         }
-        ["status"] => return status::show(l),
-        ["--core-running"] => return Ok(if status::running() { 0 } else { 1 }),
-        _ => {
-            help(l);
-            return Ok(2);
-        }
+        Some(("status", m)) => return status::show(l, m.get_flag("json")),
+        Some(("doctor", m)) => return status::doctor(l, m.get_flag("json")),
+        _ => unreachable!("clap validated the command"),
     };
     Err(cmd
         .current_dir(ROOT)
         .env("KOKOROBOX_UI_LANG", l.code)
         .exec())
 }
+
 fn main() {
     // Runtime files and credentials created by the CLI and its children are private.
     unsafe { libc::umask(0o077) };
-    let args: Vec<_> = env::args().skip(1).collect();
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
     let locale = Locale::load();
+    let args = cli::parse(&locale);
     let code = dispatch(&args, &locale).unwrap_or_else(|e| {
         eprintln!("kokorobox: {}", locale.tr(&e.to_string()));
         1

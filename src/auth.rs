@@ -29,7 +29,7 @@ fn token<'a>(doc: &'a Value, key: &str) -> Result<&'a str> {
             "Invalid Kokoro token response. Sign in again.",
         ))
 }
-fn save_tokens(bytes: &[u8]) -> Result<Value> {
+fn save_tokens(bytes: &api::Response) -> Result<Value> {
     let t = api::object(bytes)?;
     let invalid = || Error::Message("Invalid Kokoro token response. Sign in again.");
     if !t["token_type"]
@@ -118,12 +118,42 @@ fn next_interval(error: Error, current: Duration) -> Result<Duration> {
         other => Err(other),
     }
 }
-pub fn login(l: &Locale) -> Result<()> {
-    if Path::new(ROOT).join(SESSION).try_exists()? {
-        return Err(Error::Message(
-            "A session is already saved. Use whoami to check it or logout to switch accounts.",
-        ));
+const CANCELLED: &str = "Device login cancelled.";
+
+pub fn login(l: &Locale, store: &Path) -> Result<()> {
+    // Only serialize device grants, not refreshes or subscription sync. Logout
+    // removes the marker under the same short lock used to publish a session.
+    let guard = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.join("login.lock"))?;
+    if let Err(e) = fs2::FileExt::try_lock_exclusive(&guard) {
+        if e.kind() == io::ErrorKind::WouldBlock {
+            return Err(Error::Message("Device login already in progress."));
+        }
+        return Err(e.into());
     }
+    let pending = store.join("login.pending");
+    {
+        let _lock = crate::subscription::lock(store)?;
+        if Path::new(ROOT).join(SESSION).try_exists()? {
+            return Err(Error::Message(
+                "A session is already saved. Use whoami to check it or logout to switch accounts.",
+            ));
+        }
+        fs::File::create(&pending)?;
+    }
+    let result = device_flow(l, &pending);
+    let _lock = crate::subscription::lock(store)?;
+    if !pending.try_exists()? || Path::new(ROOT).join(SESSION).try_exists()? {
+        return Err(Error::Message(CANCELLED));
+    }
+    fs::remove_file(pending)?;
+    save_tokens(&result?)?;
+    Ok(())
+}
+
+fn device_flow(l: &Locale, pending: &Path) -> Result<api::Response> {
     let body = Body::Form(&[("client_id", CLIENT)]);
     let bytes = match api::request(
         &format!("{API}/auth/device"),
@@ -159,6 +189,9 @@ pub fn login(l: &Locale) -> Result<()> {
     ];
     loop {
         thread::sleep(interval.min(d.ttl.saturating_sub(start.elapsed())));
+        if !pending.try_exists()? {
+            return Err(Error::Message(CANCELLED));
+        }
         let left = d.ttl.saturating_sub(start.elapsed());
         if left < Duration::from_millis(1) {
             return Err(Error::Message(EXPIRED));
@@ -170,10 +203,7 @@ pub fn login(l: &Locale) -> Result<()> {
             Format::Json,
             left.min(TIMEOUT),
         ) {
-            Ok(bytes) => {
-                save_tokens(&bytes)?;
-                return Ok(());
-            }
+            Ok(response) => return Ok(response),
             Err(e) => interval = next_interval(e, interval)?,
         }
     }
@@ -195,14 +225,14 @@ fn refresh(session: &Value) -> Result<Value> {
         }
     }
     fs::remove_file(Path::new(ROOT).join(SESSION))?;
-    Err(Error::Message(
+    Err(Error::Session(
         "Kokoro session expired. Sign in again with kokorobox login.",
     ))
 }
-pub fn authorized(url: &str, body: &Body, format: Format) -> Result<Vec<u8>> {
+pub fn authorized(url: &str, body: &Body, format: Format) -> Result<api::Response> {
     let path = Path::new(ROOT).join(SESSION);
     if !path.try_exists()? {
-        return Err(Error::Message("Sign in with kokorobox login first."));
+        return Err(Error::Session("Sign in with kokorobox login first."));
     }
     let mut session: Value = serde_json::from_reader(fs::File::open(path)?)?;
     if session["access_expires"].as_f64().ok_or(Error::Local)? <= now()? + 15.0 {
@@ -225,7 +255,11 @@ pub fn account() -> Result<Value> {
     }
     Ok(user)
 }
-pub fn logout() -> Result<()> {
+pub fn logout(store: &Path) -> Result<()> {
+    let pending = store.join("login.pending");
+    if pending.try_exists()? {
+        fs::remove_file(pending)?;
+    }
     let session = Path::new(ROOT).join(SESSION);
     if session.try_exists()? {
         let result = authorized(

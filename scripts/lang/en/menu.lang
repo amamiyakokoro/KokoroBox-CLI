@@ -17,13 +17,12 @@ LANGUAGE="Language"
 BACK="Back"
 EXIT="Exit"
 HOST_MODE="Local transparent proxy"
-AUTO="Automatic hourly sync"
 ON="On"
 OFF="Off"
-NO_LOG="No local log yet."
-MENU_USAGE="kokorobox                         Interactive menu
-kokorobox login | whoami | logout | select | subscribe | sync
-kokorobox start | restart | stop | status | logs | test
-kokorobox transparent on|off      Local transparent proxy
-kokorobox auto-sync on|off|show   Automatic hourly sync
-kokorobox uninstall"
+SHOW_SUBSCRIPTION="Show subscription settings"
+DOCTOR="Local diagnostics"
+AUTO_HOURLY="Sync every hour"
+AUTO_OFF="Disable automatic sync"
+AUTO_FOLLOW="Follow subscription interval"
+AUTO_CUSTOM="Custom sync interval"
+HOURS="Interval in hours (1–720, Enter to cancel)"

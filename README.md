@@ -16,7 +16,7 @@ A GNU/Linux command-line client for Kokoro subscriptions and [Mihomo](https://gi
 - Kokoro account subscriptions and external Mihomo links, with manual or scheduled sync
 - Local HTTP/SOCKS and optional TUN transparent proxy
 
-## Install
+## Install v0.3.1
 
 Prebuilt archives support Linux AMD64 and ARM64 on Debian 12+ and Ubuntu 24.04+. Each includes the CLI, installer, and rule data.
 
@@ -64,13 +64,43 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 | `transparent on` | Enable local transparent proxying with nftables and TUN |
 | `stop`, `restart`, `logs`, `test` | Manage and diagnose the service |
 
+## Automation on the dev branch
+
+[Build v0.4.0 from source](#build-from-source) to use these commands.
+
+```sh
+sudo kokorobox subscription options
+sudo kokorobox subscription set --protocol anytls --rule-source mirror
+sudo kokorobox subscription show --json
+sudo kokorobox auto-sync on --follow
+sudo kokorobox status --json
+sudo kokorobox doctor
+```
+
+Run `kokorobox subscription set --help` for all nine settings. This command activates your account subscription and syncs it. It preserves other choices, resetting an incompatible ISP or connection mode when its parent changes. Use `--isp default` to clear an ISP. Import external links through the `subscribe` prompt or stdin.
+
+With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily (1–720 hours supported), or `--follow` to honor the latest subscription interval. Cron checks at the top of each hour. Follow mode pauses when the subscription supplies no interval. Use `auto-sync off` to disable sync.
+
+`status` reports the last known quota, expiry and sync result. `doctor` checks local health, including the controller, listener, rule providers and TUN. Run `test` separately to check external connectivity.
+
+Use `--json` with `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Timestamps use Unix seconds. A successful sync can still report `expired` or `exhausted`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Local or operation failure, or a failed health check |
+| 2 | Invalid arguments or selection |
+| 3 | Service stopped (`status`) |
+| 4 | Sign-in required or session expired |
+| 5 | Kokoro transport or HTTP error |
+
 ## Build from source
 
 Install the runtime dependencies above and Rust/Cargo 1.85 or newer.
 
 ```sh
 sudo apt-get install git build-essential pkg-config libcurl4-openssl-dev libssl-dev
-git clone --depth 1 --branch v0.3.1 https://github.com/amamiyakokoro/KokoroBox-CLI.git
+git clone --depth 1 --branch dev https://github.com/amamiyakokoro/KokoroBox-CLI.git
 cd KokoroBox-CLI
 cargo build --release --locked
 sudo env KOKOROBOX_CLI_BIN="$PWD/target/release/kokorobox" bash install.sh

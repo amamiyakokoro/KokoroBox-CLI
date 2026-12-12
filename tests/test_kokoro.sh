@@ -73,6 +73,19 @@ echo updated >"$work/mode"
 grep -q 'DOMAIN,one.test,DIRECT' "$profile"
 "$cli" sync | grep -q 'current'
 if grep -q synthetic-fixture "$work/log"; then exit 1; fi
+# Waiting for browser approval cannot stall an active link or resurrect a cancelled login.
+touch "$work/device-hold"
+"$cli" login >"$work/pending" 2>&1 &
+pending=$!
+for attempt in {1..50}; do grep -q ABCD-EFGH "$work/pending" && break; sleep 0.1; done
+grep -q ABCD-EFGH "$work/pending"
+timeout 5 "$cli" sync --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["changed"] is False'
+if timeout 5 "$cli" login >>"$work/log" 2>&1; then exit 1; else [[ $? == 1 ]]; fi
+timeout 5 "$cli" logout >>"$work/log"
+if wait "$pending"; then exit 1; fi
+grep -q cancelled "$work/pending"
+[[ ! -e "$root/auth/session.json" ]]
+rm "$work/device-hold"
 # An unavailable device endpoint or expired challenge must leave no credentials.
 for scenario in device-unavailable device-expiring; do
     touch "$work/$scenario"
@@ -132,6 +145,10 @@ if "$cli" sync >>"$work/log" 2>&1; then exit 1; fi
 rm "$work/other-account"
 "$cli" sync >>"$work/log"
 python3 "$work/check_selection.py" "$work/resolved.json"
+# Non-interactive edits, subscription limits, diagnostic exit codes and scheduled sync.
+python3 cli_contract.py "$work"
+python3 "$work/check_selection.py" "$work/resolved.json"
+[[ $(cat /run/kokorobox/core.pid) == "$old_pid" ]]
 # Import while signed in, then emulate an older generation without source metadata.
 printf '%s\n' "$url" | "$cli" subscribe >>"$work/log"
 rm "$root/yamls/.kokoro/current/active.json"
@@ -145,7 +162,7 @@ grep -q 'DOMAIN,account.test,DIRECT' "$profile"
 "$cli" logout >>"$work/log"
 [[ -f "$work/revoked" && ! -e "$session" ]]
 for command in whoami sync; do
-    if "$cli" "$command" >>"$work/log" 2>&1; then exit 1; fi
+    if "$cli" "$command" >>"$work/log" 2>&1; then exit 1; else [[ $? == 4 ]]; fi
 done
 grep -q 'DOMAIN,account.test,DIRECT' "$profile"
 if grep -Eq 'fixture-(device-secret|access-|refresh-|private-uuid)' "$work/log"; then exit 1; fi

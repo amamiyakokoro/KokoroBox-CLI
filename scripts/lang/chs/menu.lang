@@ -17,13 +17,12 @@ LANGUAGE="语言"
 BACK="返回"
 EXIT="退出"
 HOST_MODE="本机透明代理"
-AUTO="每小时自动同步"
 ON="开启"
 OFF="关闭"
-NO_LOG="还没有本地日志。"
-MENU_USAGE="kokorobox                         打开交互菜单
-kokorobox login | whoami | logout | select | subscribe | sync
-kokorobox start | restart | stop | status | logs | test
-kokorobox transparent on|off      本机透明代理
-kokorobox auto-sync on|off|show   每小时自动同步
-kokorobox uninstall"
+SHOW_SUBSCRIPTION="查看订阅设置"
+DOCTOR="本机诊断"
+AUTO_HOURLY="每小时同步"
+AUTO_OFF="关闭自动同步"
+AUTO_FOLLOW="跟随订阅更新周期"
+AUTO_CUSTOM="自定义同步周期"
+HOURS="间隔小时数（1–720，回车取消）"

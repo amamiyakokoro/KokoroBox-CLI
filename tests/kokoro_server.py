@@ -72,6 +72,9 @@ class Handler(BaseHTTPRequestHandler):
             assert form["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
             assert not (work / "device-expiring").exists(), "Poll after expiration"
             assert form["device_code"] == ["fixture-device-secret"]
+            if (work / "device-hold").exists():
+                self.reply(400, {"error": "authorization_pending"})
+                return
             if self.server.polls == 0:
                 self.reply(400, {"error": "authorization_pending"})
             else:
@@ -158,6 +161,11 @@ class Handler(BaseHTTPRequestHandler):
         body = b"proxies: [broken" if mode == "invalid" else data.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/yaml")
+        usage = work / "usage"
+        self.send_header("Subscription-Userinfo", usage.read_text().strip() if usage.exists()
+                         else "upload=10; download=40; total=500; expire=4102444800")
+        if not (work / "no-interval").exists():
+            self.send_header("Profile-Update-Interval", "24")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

@@ -17,13 +17,12 @@ LANGUAGE="語言"
 BACK="返回"
 EXIT="離開"
 HOST_MODE="本機透明代理"
-AUTO="每小時自動同步"
 ON="啟用"
 OFF="停用"
-NO_LOG="尚無本機日誌。"
-MENU_USAGE="kokorobox                         開啟互動選單
-kokorobox login | whoami | logout | select | subscribe | sync
-kokorobox start | restart | stop | status | logs | test
-kokorobox transparent on|off      本機透明代理
-kokorobox auto-sync on|off|show   每小時自動同步
-kokorobox uninstall"
+SHOW_SUBSCRIPTION="檢視訂閱設定"
+DOCTOR="本機診斷"
+AUTO_HOURLY="每小時同步"
+AUTO_OFF="停用自動同步"
+AUTO_FOLLOW="跟隨訂閱更新週期"
+AUTO_CUSTOM="自訂同步週期"
+HOURS="間隔小時數（1–720，Enter 取消）"

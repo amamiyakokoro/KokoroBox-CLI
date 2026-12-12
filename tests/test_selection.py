@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from kokoro_selection import Cancelled, select_settings
+from kokoro_selection import Cancelled, InvalidSelection, select_settings
+from kokoro_i18n import KokoroError
 
 
 class FieldEditTest(unittest.TestCase):
@@ -44,6 +45,31 @@ class FieldEditTest(unittest.TestCase):
         self.saved["protocol"] = "retired"
         selected = self.edit("", "s")
         self.assertEqual(selected, {**self.saved, "protocol": "vmess", "mode": "relay"})
+
+    def test_scripted_edit_is_silent_and_preserves_saved_fields(self):
+        with patch("builtins.input", side_effect=AssertionError), redirect_stdout(StringIO()) as out:
+            selected = select_settings(self.options, self.saved, {"profile_auto_update": False})
+        self.assertEqual(selected, {**self.saved, "profile_auto_update": False})
+        self.assertEqual(out.getvalue(), "")
+
+    def test_scripted_initial_selection_uses_first_assigned_plan(self):
+        self.options["defaults"].update(plan=None, isp=None)
+        selected = select_settings(self.options, {}, {"protocol": "vmess"})
+        self.assertEqual(selected["plan"], "Basic")
+        self.assertEqual(selected["mode"], "relay")
+
+    def test_scripted_edit_reconciles_only_omitted_dependencies(self):
+        settings = select_settings(self.options, self.saved, {"plan": "Basic", "protocol": "vmess"})
+        self.assertEqual(settings, {**self.saved, "plan": "Basic", "isp": None,
+                                    "protocol": "vmess", "mode": "relay"})
+        for change in ({"plan": "Basic", "isp": "ct"}, {"protocol": "vmess", "mode": "direct"},
+                       {"profile_update_hours": 73}, {"rule_source": "origin"}, {"plan": "removed"}):
+            with self.subTest(change=change), self.assertRaises(InvalidSelection):
+                select_settings(self.options, self.saved, change)
+
+    def test_unexpected_eof_is_not_successful_cancellation(self):
+        with patch("builtins.input", side_effect=EOFError), redirect_stdout(StringIO()), self.assertRaises(KokoroError):
+            select_settings(self.options, self.saved)
 
     def test_cancel_discards_changes(self):
         original = self.saved.copy()
