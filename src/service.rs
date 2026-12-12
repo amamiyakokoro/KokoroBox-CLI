@@ -12,7 +12,7 @@ use std::{
         process::CommandExt,
     },
     path::Path,
-    process::{self, Command, Stdio},
+    process::{self, Command, Output, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
@@ -29,7 +29,7 @@ fn log_file() -> io::Result<File> {
         .open(Path::new(RUN).join("core.log"))
 }
 
-fn service_lock() -> io::Result<File> {
+pub(crate) fn service_lock() -> io::Result<File> {
     let lock = OpenOptions::new()
         .create(true)
         .append(true)
@@ -39,7 +39,7 @@ fn service_lock() -> io::Result<File> {
     Ok(lock)
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
@@ -294,7 +294,7 @@ impl Manager {
         self.start(l)
     }
 
-    fn set_mode(self, enabled: bool, l: &Locale) -> io::Result<()> {
+    fn set_transparent(self, enabled: bool, l: &Locale) -> io::Result<()> {
         let path = Path::new(ROOT).join("configs/client.json");
         let old = fs::read(&path)?;
         let mut config: Value = serde_json::from_slice(&old)?;
@@ -332,6 +332,124 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+// Use the service manager as the source of truth. Neither manager command
+// here starts or stops the currently running proxy.
+fn boot_command(program: &str, args: &[&str]) -> io::Result<Output> {
+    Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_COLORS", "0")
+        .env("RC_COLOR", "NO")
+        .output()
+}
+
+impl Manager {
+    fn autostart(
+        self,
+        target: Option<bool>,
+        mut run: impl FnMut(&str, &[&str]) -> io::Result<Output>,
+    ) -> io::Result<Option<bool>> {
+        if matches!(self, Self::Direct) {
+            return if target.is_none() {
+                Ok(None)
+            } else {
+                Err(io::Error::other("Autostart requires systemd or OpenRC."))
+            };
+        }
+        let mut command = |change: Option<bool>| match (self, change) {
+            (Self::Systemd, None) => run("systemctl", &["is-enabled", UNIT]),
+            (Self::Systemd, Some(on)) => {
+                run("systemctl", &[if on { "enable" } else { "disable" }, UNIT])
+            }
+            (Self::OpenRc, None) => run("rc-update", &["show", "default"]),
+            (Self::OpenRc, Some(on)) => run(
+                "rc-update",
+                &[if on { "add" } else { "del" }, SERVICE, "default"],
+            ),
+            (Self::Direct, _) => unreachable!(),
+        };
+        let read = |out: Output| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            match self {
+                // is-enabled also succeeds for runtime-only and static units.
+                Self::Systemd => match text.trim() {
+                    "enabled" if out.status.success() => return Ok(true),
+                    "disabled" | "enabled-runtime" | "linked" | "linked-runtime" | "masked"
+                    | "masked-runtime" | "static" | "indirect" => return Ok(false),
+                    _ => (),
+                },
+                Self::OpenRc if out.status.success() => {
+                    return Ok(text.lines().any(|line| {
+                        line.split_once('|').is_some_and(|(name, levels)| {
+                            name.trim() == SERVICE
+                                && levels.split_whitespace().any(|level| level == "default")
+                        })
+                    }));
+                }
+                _ => (),
+            }
+            Err(io::Error::other("Cannot read the autostart setting."))
+        };
+        let before = read(command(None)?)?;
+        let Some(on) = target.filter(|on| *on != before) else {
+            return Ok(Some(before));
+        };
+        let result = command(Some(on))?;
+        let after = read(command(None)?)?;
+        if !result.status.success() || after != on {
+            // A manager may have changed links before failing a reload.
+            if after != before {
+                command(Some(before))?;
+                if read(command(None)?)? != before {
+                    return Err(io::Error::other(
+                        "Could not restore the previous autostart setting.",
+                    ));
+                }
+            }
+            return Err(io::Error::other("Could not change the autostart setting."));
+        }
+        Ok(Some(after))
+    }
+}
+
+pub(crate) fn autostart_enabled() -> Option<bool> {
+    Manager::detect()
+        .autostart(None, boot_command)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn autostart(action: &str, l: &Locale, json: bool) -> io::Result<i32> {
+    let target = match action {
+        "on" => Some(true),
+        "off" => Some(false),
+        "show" => None,
+        _ => return Ok(2),
+    };
+    let _lock = target.map(|_| service_lock()).transpose()?;
+    let manager = Manager::detect();
+    let enabled = manager.autostart(target, boot_command)?;
+    let name = match manager {
+        Manager::Systemd => "systemd",
+        Manager::OpenRc => "openrc",
+        Manager::Direct => "direct",
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"manager": name, "supported": enabled.is_some(), "enabled": enabled})
+        );
+    } else {
+        let state = match enabled {
+            Some(true) => "On",
+            Some(false) => "Off",
+            None => "Unsupported",
+        };
+        println!("{}  {} ({name})", l.tr("Autostart"), l.tr(state));
+    }
+    Ok(0)
 }
 
 fn signal_core(pid: u32) -> io::Result<()> {
@@ -398,10 +516,75 @@ pub(crate) fn dispatch(args: &[&str], l: &Locale) -> io::Result<i32> {
             ["start"] => manager.start(l)?,
             ["stop"] => manager.stop()?,
             ["restart"] => manager.restart(l)?,
-            ["transparent", "on"] => manager.set_mode(true, l)?,
-            ["transparent", "off"] => manager.set_mode(false, l)?,
+            ["transparent", "on"] => manager.set_transparent(true, l)?,
+            ["transparent", "off"] => manager.set_transparent(false, l)?,
             _ => return Ok(2),
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    // Script only the manager responses, without touching host services or PATH.
+    fn exercise(
+        manager: Manager,
+        target: Option<bool>,
+        steps: &[(&str, i32, &str)],
+    ) -> io::Result<Option<bool>> {
+        let mut steps = steps.iter();
+        let result = manager.autostart(target, |program, args| {
+            let (expected, code, stdout) = steps.next().expect("unexpected manager call");
+            assert_eq!(format!("{program} {}", args.join(" ")), *expected);
+            Ok(Output {
+                status: process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: vec![],
+            })
+        });
+        assert!(steps.next().is_none());
+        result
+    }
+
+    #[test]
+    fn persistent_systemd_enablement_is_verified_and_idempotent() {
+        let query = "systemctl is-enabled kokorobox.service";
+        let enabled = (query, 0, "enabled\n");
+        let disabled = (query, 1, "disabled\n");
+        let apply = |on, steps: &[(&str, i32, &str)]| exercise(Manager::Systemd, Some(on), steps);
+        let enable = ("systemctl enable kokorobox.service", 0, "");
+        let disable = ("systemctl disable kokorobox.service", 0, "");
+        let runtime = (query, 0, "enabled-runtime\n");
+        assert_eq!(
+            apply(true, &[runtime, enable, enabled]).unwrap(),
+            Some(true)
+        );
+        assert_eq!(apply(true, &[enabled]).unwrap(), Some(true));
+        assert_eq!(apply(false, &[disabled]).unwrap(), Some(false));
+        assert!(apply(true, &[(query, 1, "not-found")]).is_err());
+        assert!(apply(false, &[enabled, disable, enabled]).is_err());
+        let failed = (enable.0, 1, "");
+        assert!(apply(true, &[disabled, failed, enabled, disable, disabled]).is_err());
+        let err = apply(true, &[disabled, failed, enabled, disable, enabled]).unwrap_err();
+        assert!(err.to_string().contains("restore"));
+    }
+
+    #[test]
+    fn openrc_only_manages_the_exact_service_in_default() {
+        let query = "rc-update show default";
+        let disabled = (query, 0, " kokorobox-other | default\n kokorobox | boot\n");
+        let enabled = (query, 0, "    kokorobox |    default\n");
+        let add = ("rc-update add kokorobox default", 0, "");
+        let del = ("rc-update del kokorobox default", 0, "");
+        let on = exercise(Manager::OpenRc, Some(true), &[disabled, add, enabled]);
+        let off = exercise(Manager::OpenRc, Some(false), &[enabled, del, disabled]);
+        assert_eq!(on.unwrap(), Some(true));
+        assert_eq!(off.unwrap(), Some(false));
+        assert!(exercise(Manager::OpenRc, None, &[(query, 1, "")]).is_err());
+        assert_eq!(exercise(Manager::Direct, None, &[]).unwrap(), None);
+        assert!(exercise(Manager::Direct, Some(true), &[]).is_err());
+    }
 }

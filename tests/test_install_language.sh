@@ -22,6 +22,16 @@ if grep -Fq "$prompt" "$work/upgrade"; then exit 1; fi
 [[ $(cat "$file") == en ]]
 echo 'First install, main menu handoff and saved language on upgrade passed.'
 
+# Only toggle the freshly installed unit in the disposable test environment.
+if [[ -d /run/systemd/system ]]; then
+    kokorobox autostart on
+    kokorobox autostart on
+    systemctl is-enabled --quiet kokorobox.service
+    kokorobox autostart show --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["enabled"] is True'
+    kokorobox autostart off
+    if systemctl is-enabled --quiet kokorobox.service || kokorobox --core-running; then exit 1; fi
+fi
+
 # Recompress the genuine core. It still executes and reports the expected version,
 # but the package bytes no longer match the pinned upstream release digest.
 printf '%s\n' 'rules:' '  - MATCH,DIRECT' >/etc/KokoroBox/yamls/config.yaml

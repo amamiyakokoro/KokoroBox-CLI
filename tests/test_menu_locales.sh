@@ -26,14 +26,16 @@ for choice in 2 1 3; do
     if grep -Eq 'https?://|Telegram Channel|TG频道|TG頻道' "$work/plain"; then exit 1; fi
     [[ $(cat "$root/configs/i18n.cfg") == "$lang" ]]
     kokorobox --help | grep -Fq "$help"
-    printf '%s\n' 3 0 6 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
+    printf '%s\n' 3 0 6 9 0 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
     case "$lang" in
-        chs) logs=本地日志; doctor=本机诊断; stopped=已停止 ;;
-        cht) logs=本機日誌; doctor=本機診斷; stopped=已停止 ;;
-        en) logs='Local logs'; doctor='Local diagnostics'; stopped=stopped ;;
+        chs) logs=本地日志; doctor=本机诊断; proxy=代理节点与模式; traffic=实时流量; stopped=已停止 ;;
+        cht) logs=本機日誌; doctor=本機診斷; proxy=代理節點與模式; traffic=即時流量; stopped=已停止 ;;
+        en) logs='Local logs'; doctor='Local diagnostics'; proxy='Proxy groups and mode'; traffic='Live traffic'; stopped=stopped ;;
     esac
     grep -Fq "$logs" "$work/sections"
     grep -Fq "8) $doctor" "$work/sections"
+    grep -Fq "9) $proxy" "$work/sections"
+    grep -Fq "8) $traffic" "$work/sections"
     # Only an interactive terminal should show the summary on each redraw.
     if grep -Fq '127.0.0.1:' "$work/plain"; then exit 1; fi
     printf '0\n' | timeout 20 script -qec kokorobox /dev/null >"$work/tty"

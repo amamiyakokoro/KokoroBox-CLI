@@ -64,9 +64,9 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 | `transparent on` | Enable local transparent proxying with nftables and TUN |
 | `stop`, `restart`, `logs`, `test` | Manage and diagnose the service |
 
-## Automation on the dev branch
+## Commands on the dev branch
 
-[Build v0.4.0 from source](#build-from-source) to use these commands.
+[Build v0.5.0 from source](#build-from-source) to use these commands.
 
 ```sh
 sudo kokorobox subscription options
@@ -83,7 +83,28 @@ With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily 
 
 `status` reports the last known quota, expiry and sync result. `doctor` checks local health, including the controller, listener, rule providers and TUN. Run `test` separately to check external connectivity.
 
-Use `--json` with `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Timestamps use Unix seconds. A successful sync can still report `expired` or `exhausted`.
+### Live controls
+
+```sh
+sudo kokorobox proxy list
+sudo kokorobox proxy select             # Interactive group and node selection
+sudo kokorobox proxy delay --group "Proxy"
+sudo kokorobox proxy list "Proxy" --sort delay
+sudo kokorobox proxy select "Proxy" "Tokyo 01"
+sudo kokorobox proxy show
+sudo kokorobox mode rule
+sudo kokorobox traffic --once --json
+sudo kokorobox logs -n 100 -f
+sudo kokorobox autostart show
+```
+
+Use names from your subscription. Only manual groups support selection. `proxy delay` tests the selected nodes against `https://www.gstatic.com/generate_204`. Pass a node name or `--group NAME` to narrow the test. Listing groups reads cached delays.
+
+`mode rule|global|direct` sets Mihomo routing independently of the subscription's connection mode. Mode and node choices survive syncs and restarts while the selections remain available. `traffic` streams bytes per second until Ctrl+C. `autostart on|off` controls boot startup on systemd or OpenRC.
+
+### Automation
+
+Use `--json` with `proxy` subcommands, `mode`, `traffic` (one object per sample), `autostart show`, `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Timestamps use Unix seconds. A successful sync can still report `expired` or `exhausted`.
 
 | Exit | Meaning |
 |---|---|

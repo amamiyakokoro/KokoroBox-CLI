@@ -102,6 +102,12 @@ if kokorobox doctor --json >"$work/health"; then exit 1; else [[ $? == 1 ]]; fi
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert not d["healthy"] and d["checks"]["transparent"] is False' "$work/health"
 ip -4 rule add pref 18992 iif lo fwmark 0x4b42 table 18992
 kokorobox status --json | python3 -c 'import json,sys; p=json.load(sys.stdin)["proxy"]; assert p["transparent"] and p["transparent_state"] == "active"'
+# Live mode changes must leave the same core and both routes in place.
+before_mode=$(cat /run/kokorobox/core.pid)
+kokorobox mode direct
+kokorobox mode rule
+[[ $(cat /run/kokorobox/core.pid) == "$before_mode" ]]
+kokorobox status | grep -Fq 'Local transparent proxy  Active'
 # The kernel TUN link appears before Mihomo's userspace adapter accepts the first connection.
 [[ $(curl --noproxy '*' -fsS --retry 3 --retry-all-errors --retry-delay 1 --max-time 8 http://198.51.100.17/probe) == captured ]]
 [[ $(curl --noproxy '*' -gfsS --max-time 8 'http://[2001:db8:88::17]/probe') == captured ]]

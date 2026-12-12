@@ -4,10 +4,13 @@ mod auth;
 mod cli;
 mod controller;
 mod metadata;
+mod preferences;
+mod proxy;
 mod routes;
 mod service;
 mod status;
 mod subscription;
+mod traffic;
 
 use serde_json::Value;
 use std::os::unix::process::CommandExt;
@@ -148,14 +151,50 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
             c.args(["runtime.py", "probe"]);
             c
         }
-        Some(("logs", _)) => {
+        Some(("proxy", m)) => {
+            let (op, args) = m.subcommand().unwrap();
+            let group = args.get_one::<String>("group").map(String::as_str);
+            let node = || args.get_one::<String>("node").map(String::as_str);
+            let json = args.get_flag("json");
+            return match op {
+                "list" | "show" => {
+                    proxy::list(l, group, json, args.contains_id("sort"), op == "show")
+                }
+                "select" => preferences::select(l, group, node(), json),
+                "delay" => proxy::delay(l, node(), group, json),
+                _ => unreachable!("clap validated the proxy command"),
+            };
+        }
+        Some(("mode", m)) => {
+            return preferences::mode(
+                l,
+                m.get_one::<String>("mode").map(String::as_str),
+                m.get_flag("json"),
+            )
+        }
+        Some(("traffic", m)) => return traffic::show(l, m.get_flag("once"), m.get_flag("json")),
+        Some(("autostart", m)) => {
+            let action = m.subcommand_name().unwrap_or("show");
+            let json = m
+                .subcommand_matches("show")
+                .is_some_and(|args| args.get_flag("json"));
+            return service::autostart(action, l, json);
+        }
+        Some(("logs", m)) => {
             let log = Path::new(RUN).join("core.log");
-            if !log.exists() {
+            let follow = m.get_flag("follow");
+            if !log.exists() && !follow {
                 println!("{}", l.tr("No local log yet."));
                 return Ok(0);
             }
             let mut c = Command::new("tail");
-            c.args(["-n", "60"]).arg(log);
+            c.arg("-n")
+                .arg(m.get_one::<u32>("lines").unwrap().to_string());
+            if follow {
+                // Follow the file name across core restarts and log rotation.
+                c.arg("-F");
+            }
+            c.arg(log);
             c
         }
         Some(("status", m)) => return status::show(l, m.get_flag("json")),
@@ -175,7 +214,11 @@ fn main() {
     let args = cli::parse(&locale);
     let code = dispatch(&args, &locale).unwrap_or_else(|e| {
         eprintln!("kokorobox: {}", locale.tr(&e.to_string()));
-        1
+        if e.kind() == io::ErrorKind::InvalidInput {
+            2
+        } else {
+            1
+        }
     });
     process::exit(code);
 }

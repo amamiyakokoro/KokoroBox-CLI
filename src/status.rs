@@ -1,4 +1,4 @@
-use crate::{controller, subscription, Locale, ROOT, RUN};
+use crate::{controller, preferences, proxy, service, subscription, Locale, ROOT, RUN};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -50,6 +50,9 @@ fn uptime(pid: u32) -> Option<u64> {
 struct Status {
     live: bool,
     uptime: Option<u64>,
+    autostart: Option<bool>,
+    configured_mode: String,
+    selection: Option<proxy::Selection>,
     version: Option<String>,
     port: u16,
     proxy: Option<(u16, String)>,
@@ -61,8 +64,7 @@ struct Status {
 
 impl Status {
     fn read(full: bool) -> io::Result<Self> {
-        let local: Value =
-            serde_json::from_reader(fs::File::open(Path::new(ROOT).join("configs/client.json"))?)?;
+        let local = controller::local()?;
         let port = local["port"]
             .as_u64()
             .and_then(|n| u16::try_from(n).ok())
@@ -91,7 +93,11 @@ impl Status {
         } else {
             None
         };
-        // No provider list or full controller configuration on each menu redraw.
+        let configured_mode = preferences::configured(&local)?.to_owned();
+        let proxy = version.as_ref().and_then(|_| controller::proxy(&local));
+        let selection = proxy
+            .as_ref()
+            .and_then(|(_, mode)| proxy::overview(&local, mode));
         let details = full && version.is_some();
         Ok(Self {
             live,
@@ -100,7 +106,14 @@ impl Status {
             port,
             transparent,
             route,
-            proxy: details.then(|| controller::proxy(&local)).flatten(),
+            autostart: if full {
+                service::autostart_enabled()
+            } else {
+                None
+            },
+            configured_mode,
+            proxy,
+            selection,
             rules: details
                 .then(|| controller::provider_counts(&local))
                 .flatten(),
@@ -121,11 +134,35 @@ impl Status {
         }
     }
 
+    fn write_proxy(&self, l: &Locale, out: &mut impl Write) -> io::Result<()> {
+        let mode = match &self.proxy {
+            Some((_, mode)) => mode.to_string(),
+            None if self.live => l.tr("Unavailable").to_string(),
+            None => format!("{} ({})", self.configured_mode, l.tr("On next start")),
+        };
+        write!(out, "{}  {mode}", l.tr("Proxy mode"))?;
+        if let Some(choice) = &self.selection {
+            write!(out, " · {} → {}", choice.group, choice.selected)?;
+            if let Some(leaf) = choice.node.as_deref().filter(|n| *n != choice.selected) {
+                write!(out, " → {leaf}")?;
+            }
+            if let Some(ms) = choice.delay_ms {
+                write!(out, "  {ms} ms")?;
+            }
+        }
+        writeln!(out)
+    }
+
     fn json(&self) -> Value {
         json!({
             "service": {"running": self.live, "ready": self.version.is_some(),
-                        "core": "mihomo", "version": self.version, "uptime_seconds": self.uptime},
+                        "core": "mihomo", "version": self.version, "uptime_seconds": self.uptime, "autostart": self.autostart},
             "proxy": {"port": self.port, "mode": self.proxy.as_ref().map(|(_, m)| m),
+                      "configured_mode": self.configured_mode,
+                      "group": self.selection.as_ref().map(|v| &v.group),
+                      "selected": self.selection.as_ref().map(|v| &v.selected),
+                      "node": self.selection.as_ref().and_then(|v| v.node.as_deref()),
+                      "delay_ms": self.selection.as_ref().and_then(|v| v.delay_ms),
                       "transparent": self.transparent, "transparent_state": self.route},
             "rules": self.rules.map(|(ready, total)| json!({"ready": ready, "total": total})),
             "subscription": self.sub
@@ -155,7 +192,7 @@ fn state(sub: &Value) -> &'static str {
     }
 }
 
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     let mut size = n as f64;
     let mut unit = "B";
     for next in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
@@ -321,9 +358,15 @@ pub(crate) fn show(l: &Locale, json: bool) -> io::Result<i32> {
             }
         }
         writeln!(out, "HTTP/SOCKS  127.0.0.1:{}", status.port)?;
-        if let Some((_, mode)) = &status.proxy {
-            writeln!(out, "{}  {mode}", l.tr("Proxy mode"))?;
+        if let Some(on) = status.autostart {
+            writeln!(
+                out,
+                "{}  {}",
+                l.tr("Autostart"),
+                l.tr(if on { "On" } else { "Off" })
+            )?;
         }
+        status.write_proxy(l, &mut out)?;
         let route = l.tr(status.route_label());
         writeln!(out, "{}  {route}", l.tr("Local transparent proxy"))?;
         write_overview(&mut out, l, &status.sub)?;
@@ -352,6 +395,10 @@ pub(crate) fn summary(l: &Locale) -> io::Result<i32> {
         status.port,
         l.tr(status.route_label())
     );
+    if status.live {
+        print!("  ");
+        status.write_proxy(l, &mut io::stdout().lock())?;
+    }
     if remote(sub) {
         let plan = sub["plan"].as_str().unwrap_or(l.tr(source(sub)));
         let protocol = sub["protocol"].as_str().unwrap_or(l.tr("Default"));

@@ -53,9 +53,16 @@ def render(content, local):
                 "external-ui-url", "external-controller-tls", "external-controller-unix",
                 "external-controller-pipe", "external-doh-server", "tunnels", "ss-config", "vmess-config"):
         cfg.pop(key, None)
+    mode = local.get("mode", "rule")
+    if mode not in ("rule", "global", "direct"):
+        raise KokoroError(tr("Invalid routing mode."))
+    profile = cfg.setdefault("profile", {})
+    if not isinstance(profile, dict):
+        raise KokoroError(tr("Mihomo rejected the downloaded configuration."))
+    profile["store-selected"] = True
     cfg.update({"mixed-port": local["port"], "allow-lan": False, "bind-address": "127.0.0.1",
                 "external-controller": "127.0.0.1:" + str(local["controller"]),
-                "secret": local["secret"], "mode": "rule", "tun": {"enable": False}})
+                "secret": local["secret"], "mode": mode, "tun": {"enable": False}})
     if local.get("authentication"):
         cfg["authentication"] = [local["authentication"]]
     if local["transparent"]:
@@ -122,13 +129,26 @@ def apply_profile(stage):
     if profile.is_file() and not profile.is_symlink():
         shutil.copyfile(profile, profiles / "config.yaml.bak")
     with lock(RUN / "service.lock"):
-        data = render(content, settings())
+        local = settings()
+        data = render(content, local)
         candidate = stage / "runtime.yaml"
         candidate.write_bytes(data)
         validate(candidate)
         candidate.unlink()
         live = running()
         old_data = CONFIG.read_bytes() if live else None
+        # A live PATCH changes the routing mode without rewriting the startup
+        # YAML. Rollback must preserve the current mode, even after a failed sync.
+        if live and "mode" in local:
+            try:
+                previous_cfg = yaml.safe_load(old_data)
+            except yaml.YAMLError:
+                raise KokoroError(tr("Invalid runtime configuration. Run kokorobox restart.")) from None
+            if not isinstance(previous_cfg, dict):
+                raise KokoroError(tr("Invalid runtime configuration. Run kokorobox restart."))
+            if previous_cfg.get("mode") != local["mode"]:
+                previous_cfg["mode"] = local["mode"]
+                old_data = yaml.safe_dump(previous_cfg, allow_unicode=True, sort_keys=False).encode()
         reload_needed = live and data != old_data
         try:
             if reload_needed:

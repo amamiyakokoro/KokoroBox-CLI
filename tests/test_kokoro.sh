@@ -147,6 +147,7 @@ rm "$work/other-account"
 python3 "$work/check_selection.py" "$work/resolved.json"
 # Non-interactive edits, subscription limits, diagnostic exit codes and scheduled sync.
 python3 cli_contract.py "$work"
+python3 proxy_contract.py
 python3 "$work/check_selection.py" "$work/resolved.json"
 [[ $(cat /run/kokorobox/core.pid) == "$old_pid" ]]
 # Import while signed in, then emulate an older generation without source metadata.
@@ -156,6 +157,9 @@ rm "$root/yamls/.kokoro/current/active.json"
 [[ -f "$root/yamls/.kokoro/current/url" ]]
 if grep -q account.test "$profile"; then exit 1; fi
 printf 's\n' | "$cli" select >>"$work/log"
+# The hot reload must preserve the local routing mode and proxy group selection.
+"$cli" mode --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["mode"] == "direct"'
+"$cli" proxy show Group --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["selected"] == "fixture-vmess"'
 touch "$work/bad-origin"
 if "$cli" sync >>"$work/log" 2>&1; then exit 1; fi
 grep -q 'DOMAIN,account.test,DIRECT' "$profile"
@@ -172,6 +176,11 @@ unset https_proxy SSL_CERT_FILE
 "$cli" restart
 [[ $(cat /run/kokorobox/core.pid) != "$old_pid" ]]
 ctl /version >/dev/null
+"$cli" mode --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["mode"] == "direct"'
+"$cli" mode rule >>"$work/log"
+"$cli" proxy show Group --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["selected"] == "fixture-vmess"'
+"$cli" proxy show '出口 / #1 + 台北' --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["selected"] == "Group"'
+"$cli" status --json | python3 -c 'import json,sys; p=json.load(sys.stdin)["proxy"]; assert p["group"] == "Group" and p["selected"] == "fixture-vmess"'
 "$cli" status | grep -q running
 [[ ! -e "$root/ui/pac" ]]
 if grep -Eq 'name: "(vmess-in|ss-in)"' /run/kokorobox/config.yaml; then exit 1; fi
@@ -183,4 +192,7 @@ ctl /rules | grep -qi one.test
 curl --max-time 8 --noproxy '' -fsS --proxy http://127.0.0.1:7890 "http://127.0.0.1:$(cat "$work/port")/probe" | grep -qx ok
 "$cli" stop
 if "$cli" status; then exit 1; else [[ $? == 3 ]]; fi
+if "$cli" proxy list >"$work/off" 2>&1; then exit 1; else [[ $? == 1 ]]; fi
+"$cli" mode direct --json | python3 -c 'import json,sys; m=json.load(sys.stdin); assert not m["running"] and m["configured"] == "direct"'
+"$cli" mode rule >>"$work/log"
 echo 'Kokoro subscription and proxy integration passed'

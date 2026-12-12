@@ -1,4 +1,4 @@
-//! Read-only queries to the local Mihomo controller.
+//! HTTP access to the local Mihomo controller.
 use crate::{status, ROOT};
 use curl::easy::{Easy, List};
 use serde_json::Value;
@@ -10,7 +10,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn get(local: &Value, path: &str, timeout: Duration) -> io::Result<Value> {
+pub(crate) fn local() -> io::Result<Value> {
+    Ok(serde_json::from_reader(File::open(
+        Path::new(ROOT).join("configs/client.json"),
+    )?)?)
+}
+
+pub(crate) fn connection(local: &Value, path: &str) -> io::Result<Easy> {
+    if !path.starts_with('/') {
+        return Err(io::Error::other("Invalid controller path"));
+    }
     let port = local["controller"]
         .as_u64()
         .and_then(|p| u16::try_from(p).ok())
@@ -22,14 +31,20 @@ fn get(local: &Value, path: &str, timeout: Duration) -> io::Result<Value> {
         .ok_or_else(|| io::Error::other("Invalid controller secret"))?;
     let mut headers = List::new();
     headers.append(&format!("Authorization: Bearer {token}"))?;
+    headers.append("Content-Type: application/json")?;
     let mut easy = Easy::new();
     easy.url(&format!("http://127.0.0.1:{port}{path}"))?;
     easy.proxy("")?;
     easy.http_headers(headers)?;
-    easy.timeout(timeout)?;
     easy.fail_on_error(true)?;
+    Ok(easy)
+}
+
+pub(crate) fn get(local: &Value, path: &str, timeout: Duration) -> io::Result<Value> {
+    let mut easy = connection(local, path)?;
+    easy.timeout(timeout)?;
     let mut bytes = Vec::new();
-    {
+    let result = {
         let mut transfer = easy.transfer();
         transfer.write_function(|chunk| {
             if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
@@ -38,9 +53,14 @@ fn get(local: &Value, path: &str, timeout: Duration) -> io::Result<Value> {
             bytes.extend_from_slice(chunk);
             Ok(chunk.len())
         })?;
-        transfer.perform()?;
+        transfer.perform()
+    };
+    let status = easy.response_code()?;
+    if matches!(status, 408 | 504) || result.as_ref().is_err_and(|e| e.is_operation_timedout()) {
+        return Err(io::ErrorKind::TimedOut.into());
     }
-    if easy.response_code()? != 200 {
+    result?;
+    if status != 200 {
         return Err(io::Error::other("Unexpected controller response"));
     }
     Ok(serde_json::from_slice(&bytes)?)
@@ -62,8 +82,7 @@ pub(crate) fn proxy(local: &Value) -> Option<(u16, String)> {
 }
 
 pub(crate) fn wait_ready() -> io::Result<()> {
-    let local: Value =
-        serde_json::from_reader(File::open(Path::new(ROOT).join("configs/client.json"))?)?;
+    let local = local()?;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());

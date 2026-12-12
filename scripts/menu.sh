@@ -44,13 +44,40 @@ subscriptions() {
         esac
     done
 }
+proxy_menu() {
+    local group
+    while true; do
+        printf '%s\n' "" "$PROXY"
+        cli mode
+        printf '%s\n' "1) $GROUPS_LIST" "2) $SELECT_NODE" "3) $DELAY" "4) $GROUP_DELAY" \
+            "5) $MODE_RULE" "6) $MODE_GLOBAL" "7) $MODE_DIRECT" \
+            "8) $TRAFFIC" "9) $FOLLOW_LOGS" "0) $BACK"
+        read -rp '> ' choice || return
+        case $choice in
+            1) cli proxy list ;;
+            2) cli proxy select ;;
+            3) cli proxy delay ;;
+            4) cli proxy list || continue
+               read -rp "$GROUP_NAME > " group || return
+               [[ -z $group ]] || cli proxy delay --group "$group" ;;
+            5) cli mode rule ;;
+            6) cli mode global ;;
+            7) cli mode direct ;;
+            8|9)
+                trap 'printf "\\n"' INT
+                if [[ $choice == 8 ]]; then cli traffic; else cli logs -f; fi
+                trap - INT ;;
+            0|"") return ;;
+        esac
+    done
+}
 settings_menu() {
     local hours
     while true; do
         printf '%s\n' "" "$SETTINGS" \
             "1) $HOST_MODE ($ON)" "2) $HOST_MODE ($OFF)" \
             "3) $AUTO_HOURLY" "4) $AUTO_OFF" "5) $AUTO_FOLLOW" "6) $AUTO_CUSTOM" \
-            "b) $LANGUAGE" "0) $BACK"
+            "7) $BOOT ($ON)" "8) $BOOT ($OFF)" "b) $LANGUAGE" "0) $BACK"
         read -rp '> ' choice || return
         case $choice in
             1) cli transparent on ;;
@@ -60,6 +87,8 @@ settings_menu() {
             5) cli auto-sync on --follow ;;
             6) read -rp "$HOURS > " hours || return
                [[ -z $hours ]] || cli auto-sync on --hours "$hours" ;;
+            7) cli autostart on ;;
+            8) cli autostart off ;;
             b) picked=$(choose_language "$BACK") && save_language "$lang_file" "$picked" && catalog ;;
             0|"") return ;;
         esac
@@ -71,7 +100,7 @@ while true; do
         cli --summary
     fi
     printf '%s\n' "" "1) $MENU_MAIN_1" "2) $MENU_MAIN_2" "3) $SETTINGS" "4) $STOP" \
-        "5) $STATUS" "6) $LOGS" "7) $TEST" "8) $DOCTOR" "0) $EXIT"
+        "5) $STATUS" "6) $LOGS" "7) $TEST" "8) $DOCTOR" "9) $PROXY" "0) $EXIT"
     read -rp '> ' choice || exit 0
     case $choice in
         1) subscriptions ;;
@@ -82,6 +111,7 @@ while true; do
         6) cli logs ;;
         7) cli test ;;
         8) cli doctor ;;
+        9) proxy_menu ;;
         0|"") exit 0 ;;
     esac
 done

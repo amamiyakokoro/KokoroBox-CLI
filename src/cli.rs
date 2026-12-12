@@ -120,6 +120,54 @@ fn schedule(l: &Locale) -> Command {
         )
 }
 
+fn proxy_commands(l: &Locale) -> Command {
+    let group = || {
+        Arg::new("group")
+            .value_name("GROUP")
+            .value_parser(NonEmptyStringValueParser::new())
+    };
+    let node = || {
+        Arg::new("node")
+            .value_name("NODE")
+            .value_parser(NonEmptyStringValueParser::new())
+    };
+    let list = |name, about| {
+        command(l, name, about).arg(group()).arg(json_flag(l)).arg(
+            Arg::new("sort")
+                .long("sort")
+                .value_parser(["delay"])
+                .value_name("delay")
+                .hide_possible_values(true)
+                .help(l.tr("Sort by measured delay").to_owned()),
+        )
+    };
+    command(l, "proxy", "View and select proxies")
+        .subcommand_required(true)
+        .subcommand(list("list", "List groups or the members of a group"))
+        .subcommand(list("show", "Show current group selections"))
+        .subcommand(
+            command(l, "select", "Select a node by name or interactively")
+                .arg(group())
+                .arg(node())
+                .arg(json_flag(l)),
+        )
+        .subcommand(
+            command(
+                l,
+                "delay",
+                "Test one node, a group, or the current selections",
+            )
+            .arg(node())
+            .arg(
+                group()
+                    .long("group")
+                    .conflicts_with("node")
+                    .help(l.tr("Test all members of this group").to_owned()),
+            )
+            .arg(json_flag(l)),
+        )
+}
+
 fn build(l: &Locale) -> Command {
     let select = command(l, "select", "Choose an account subscription interactively");
     let sync = command(l, "sync", "Refresh the active subscription").arg(json_flag(l));
@@ -161,7 +209,52 @@ fn build(l: &Locale) -> Command {
         .subcommand(command(l, "stop", "Stop Mihomo"))
         .subcommand(command(l, "status", "Show service and subscription status").arg(json_flag(l)))
         .subcommand(command(l, "doctor", "Check local service health").arg(json_flag(l)))
-        .subcommand(command(l, "logs", "Show recent Mihomo logs"))
+        .subcommand(proxy_commands(l))
+        .subcommand(
+            command(l, "mode", "Show or set the Mihomo routing mode")
+                .arg(
+                    Arg::new("mode")
+                        .value_parser(["rule", "global", "direct"])
+                        .hide_possible_values(true)
+                        .value_name("rule|global|direct"),
+                )
+                .arg(json_flag(l)),
+        )
+        .subcommand(
+            command(l, "traffic", "Watch live upload and download rates")
+                .arg(
+                    Arg::new("once")
+                        .long("once")
+                        .action(ArgAction::SetTrue)
+                        .help(l.tr("Print one sample and exit").to_owned()),
+                )
+                .arg(json_flag(l)),
+        )
+        .subcommand(
+            command(l, "autostart", "Manage startup at boot")
+                .subcommand(command(l, "show", "Show startup status").arg(json_flag(l)))
+                .subcommand(command(l, "on", "Enable startup at boot"))
+                .subcommand(command(l, "off", "Disable startup at boot")),
+        )
+        .subcommand(
+            command(l, "logs", "Show recent Mihomo logs")
+                .arg(
+                    Arg::new("lines")
+                        .short('n')
+                        .long("lines")
+                        .value_name("N")
+                        .value_parser(value_parser!(u32))
+                        .default_value("60")
+                        .help(l.tr("Number of recent lines").to_owned()),
+                )
+                .arg(
+                    Arg::new("follow")
+                        .short('f')
+                        .long("follow")
+                        .action(ArgAction::SetTrue)
+                        .help(l.tr("Follow new log entries").to_owned()),
+                ),
+        )
         .subcommand(command(l, "test", "Test proxy connectivity"))
         .subcommand(
             command(l, "transparent", "Local transparent proxy")

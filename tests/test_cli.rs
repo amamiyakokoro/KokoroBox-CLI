@@ -13,7 +13,16 @@ fn help_and_version_are_available_without_installation() {
     let root = invoke("--help");
     assert!(root.status.success());
     let help = String::from_utf8(root.stdout).unwrap();
-    for name in ["subscription", "status", "doctor", "auto-sync"] {
+    for name in [
+        "subscription",
+        "status",
+        "doctor",
+        "auto-sync",
+        "mode",
+        "proxy",
+        "autostart",
+        "traffic",
+    ] {
         assert!(help.contains(name));
     }
     for hook in ["--host-route", "--service", "--summary", "--core-running"] {
@@ -43,6 +52,13 @@ fn usage_errors_go_to_stderr_before_any_privileged_work() {
         "subscription set --json",
         "subscription set --mode invalid",
         "subscription set --profile-update-hours 0",
+        "mode relay",
+        "proxy",
+        "proxy delay Tokyo --group Group",
+        "proxy list --sort invalid",
+        "autostart now",
+        "logs -n -1",
+        "traffic --follow",
         "auto-sync on --hours 721",
         "auto-sync on --hours 12 --follow",
         "subscribe https://example.invalid/api/config?uuid=private-value",
