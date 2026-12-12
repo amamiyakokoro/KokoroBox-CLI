@@ -71,6 +71,10 @@ Use `--json` with `rules`, `connections`, `proxy` subcommands, `mode`, `traffic`
 | 4 | Sign-in required or session expired |
 | 5 | Kokoro transport, HTTP or rule revision error |
 
+## Shell integration
+
+Run `kokorobox exec -- curl https://example.com` as an ordinary user to set proxy variables for one process. Use `kokorobox env` for a shell session. Unprivileged `status` shows only the local listener and service state. See [Shell integration](shell.md) for Bash, Zsh and Fish examples and exit codes.
+
 ## Shell completion
 
 Run one of these commands in your current shell. It needs no root privileges.

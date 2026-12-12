@@ -62,6 +62,7 @@ jobs:
           sudo env KOKOROBOX_MIHOMO_ARCHIVE="$RUNNER_TEMP/$asset" KOKOROBOX_UPDATE_FIXTURE="$PWD/dist/update-fixture" \
             bash tests/test_update.sh
           rm -f dist/update-fixture
+      - run: sudo python3 tests/shell_contract.py
       - run: sudo bash tests/test_menu_locales.sh
       - run: sudo bash tests/test_kokoro.sh
       - name: Test transparent proxy in an isolated network namespace

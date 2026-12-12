@@ -285,6 +285,7 @@ pub(crate) fn run(op: &str) -> io::Result<()> {
         .open(run.join("host-route.lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
     if op == "stop" {
+        crate::shell::clear();
         return stop(&marker);
     }
     if !matches!(op, "start" | "refresh") {
@@ -293,9 +294,18 @@ pub(crate) fn run(op: &str) -> io::Result<()> {
             "Invalid host route operation",
         ));
     }
-    if !run.join("transparent").try_exists()? {
-        return Ok(());
+    if run.join("transparent").try_exists()? {
+        activate(op, &marker)?;
     }
+    // Publish only after startup or reload succeeds. Keep root management
+    // available even on hosts that restrict access to the public runtime path.
+    if crate::shell::publish().is_err() {
+        crate::shell::clear();
+    }
+    Ok(())
+}
+
+fn activate(op: &str, marker: &Path) -> io::Result<()> {
     for _ in 0..50 {
         if output("ip", &["link", "show", "dev", DEVICE])?
             .status
@@ -303,12 +313,12 @@ pub(crate) fn run(op: &str) -> io::Result<()> {
         {
             if op == "start" {
                 // OpenRC can report startup from both its health hook and its supervisor.
-                if marker.try_exists()? && check(&marker).is_ok() {
+                if marker.try_exists()? && check(marker).is_ok() {
                     return Ok(());
                 }
-                return install(&marker);
+                return install(marker);
             }
-            for family in families(&marker)? {
+            for family in families(marker)? {
                 let existing = routes(family)?;
                 if existing.trim().is_empty() {
                     Policy::Route.change(family, "add")?;

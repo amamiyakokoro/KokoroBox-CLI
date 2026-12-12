@@ -362,5 +362,16 @@
   "Check for updates": "檢查更新",
   "Update KokoroBox-CLI": "更新 KokoroBox-CLI",
   "Update Mihomo": "更新 Mihomo",
-  "Stop the local service? [y/N]": "停止本機服務？[y/N]"
+  "Stop the local service? [y/N]": "停止本機服務？[y/N]",
+  "Print shell commands to set or unset proxy variables": "輸出設定或清除代理變數的 Shell 指令",
+  "Default to the current login shell": "預設使用目前登入的 Shell",
+  "Clear proxy variables even when the service is stopped": "服務停止時也可清除代理變數",
+  "Run a command with the local proxy environment": "使用本機代理環境執行指令",
+  "Cannot verify the local proxy. Run sudo kokorobox doctor.": "無法驗證本機代理。請執行 sudo kokorobox doctor。",
+  "Run sudo kokorobox status for full details.": "執行 sudo kokorobox status 查看完整狀態。",
+  "Start the proxy with sudo kokorobox start.": "請執行 sudo kokorobox start 啟動代理。",
+  "The proxy requires authentication. Configure credentials in the application.": "代理需要身分驗證，請在應用程式中設定認證資訊。",
+  "Run kokorobox exec as your own user without sudo.": "請直接以目前使用者執行 kokorobox exec，勿加 sudo。",
+  "Specify a command after --.": "請在 -- 後指定指令。",
+  "Could not execute the requested command.": "無法執行指定的指令。"
 }

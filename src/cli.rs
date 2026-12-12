@@ -270,6 +270,38 @@ pub(crate) fn commands(l: &Locale, internal: bool) -> Command {
                 .help(l.tr(version).to_owned())
                 .display_order(101),
         )
+        .subcommand(
+            command(
+                l,
+                "env",
+                "Print shell commands to set or unset proxy variables",
+            )
+            .arg(
+                Arg::new("shell")
+                    .long("shell")
+                    .value_parser(["bash", "zsh", "fish"])
+                    .help(l.tr("Default to the current login shell").to_owned()),
+            )
+            .arg(
+                Arg::new("unset")
+                    .long("unset")
+                    .action(ArgAction::SetTrue)
+                    .help(
+                        l.tr("Clear proxy variables even when the service is stopped")
+                            .to_owned(),
+                    ),
+            ),
+        )
+        .subcommand(
+            command(l, "exec", "Run a command with the local proxy environment").arg(
+                Arg::new("command")
+                    .last(true)
+                    .required(true)
+                    .num_args(1..)
+                    .value_name("COMMAND")
+                    .value_parser(clap::builder::OsStringValueParser::new()),
+            ),
+        )
         .subcommand(command(l, "login", "Sign in with a device code"))
         .subcommand(command(l, "whoami", "Show the signed-in account").arg(json_flag(l)))
         .subcommand(command(l, "logout", "Sign out of Kokoro"))
@@ -428,10 +460,15 @@ pub fn parse(l: &Locale) -> ArgMatches {
         argv.push("--help".into());
     }
     // Parser diagnostics can quote unexpected values. Never echo a pasted subscription URL.
-    if argv.iter().skip(1).any(|arg| {
-        let value = arg.to_string_lossy();
-        value.contains("://") || value.contains("uuid=")
-    }) {
+    // Everything after `exec --` belongs to the child, including its URLs.
+    let child_args =
+        argv.get(1).is_some_and(|a| a == "exec") && argv.get(2).is_some_and(|a| a == "--");
+    if !child_args
+        && argv.iter().skip(1).any(|arg| {
+            let value = arg.to_string_lossy();
+            value.contains("://") || value.contains("uuid=")
+        })
+    {
         eprintln!(
             "{}",
             l.tr("Pass the Kokoro link at the prompt or on stdin, never as an argument.")

@@ -15,6 +15,7 @@ mod runtime;
 mod schedule;
 mod selection;
 mod service;
+mod shell;
 mod status;
 mod subscription;
 mod traffic;
@@ -92,10 +93,20 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
         );
         return Ok(0);
     }
+    match args.subcommand() {
+        Some(("env", m)) => return shell::environment(m),
+        Some(("exec", m)) => return shell::execute(m, l),
+        _ => {}
+    }
     if unsafe { libc::geteuid() } != 0 {
+        if let Some(m) = args.subcommand_matches("status") {
+            return shell::status(l, m.get_flag("json"));
+        }
         eprintln!("{}", l.tr("Run with sudo to manage KokoroBox-CLI."));
         return Ok(1);
     }
+    // Keep privileged files private, but preserve the user's umask for exec.
+    unsafe { libc::umask(0o077) };
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
@@ -265,8 +276,6 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
 }
 
 fn main() {
-    // Runtime files and credentials created by the CLI and its children are private.
-    unsafe { libc::umask(0o077) };
     let locale = Locale::load();
     let args = cli::parse(&locale);
     let code = dispatch(&args, &locale).unwrap_or_else(|e| {
