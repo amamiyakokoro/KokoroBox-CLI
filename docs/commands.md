@@ -1,4 +1,4 @@
-# KokoroBox-CLI 1.0 command guide
+# KokoroBox-CLI command guide
 
 Use `kokorobox help COMMAND` for local help in the selected language. All examples assume the default installation and a signed-in Kokoro account. Run `sudo kokorobox` for the interactive menu.
 
@@ -80,6 +80,8 @@ Run one of these commands in your current shell. It needs no root privileges.
 | Fish | `kokorobox completion fish \| source` |
 
 ## Install and upgrade
+
+See [Updates and rollback](update.md) for the update commands available from v1.1.0.
 
 The installer verifies Mihomo before stopping an existing service. It preserves your language, credentials, profile, routing mode and scheduled sync. If the replacement fails, it attempts to restore the previous installation and running state. Keep any recovery files listed by the installer if automatic recovery fails.
 

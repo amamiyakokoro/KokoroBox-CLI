@@ -66,6 +66,10 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 
 See the [command guide](docs/commands.md) for node selection, latency tests, routing modes, cloud rules, shell completion and JSON output.
 
+## Development branch
+
+The [update guide](docs/update.md) covers checking releases, installing an approved Mihomo build and rolling back a CLI upgrade on `dev`.
+
 ## Build v1.0.0 from source
 
 Use Rust/Cargo 1.85 or newer. Python is no longer required for a fresh installation.

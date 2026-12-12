@@ -36,6 +36,7 @@ jobs:
               cargo test --locked
               cargo build --release --locked
               bash tools/package.sh /build/release/kokorobox /dist
+              bash tests/build_update_fixture.sh /dist/update-fixture
             '
       - name: Install test dependencies on Ubuntu
         run: |
@@ -58,6 +59,9 @@ jobs:
           sudo env KOKOROBOX_CLI_BIN="$pkg/kokorobox" KOKOROBOX_MIHOMO_ARCHIVE="$RUNNER_TEMP/$asset" \
             bash "$pkg/tests/test_install_language.sh"
           cmp "$pkg/kokorobox" /usr/local/bin/kokorobox
+          sudo env KOKOROBOX_MIHOMO_ARCHIVE="$RUNNER_TEMP/$asset" KOKOROBOX_UPDATE_FIXTURE="$PWD/dist/update-fixture" \
+            bash tests/test_update.sh
+          rm -f dist/update-fixture
       - run: sudo bash tests/test_menu_locales.sh
       - run: sudo bash tests/test_kokoro.sh
       - name: Test transparent proxy in an isolated network namespace

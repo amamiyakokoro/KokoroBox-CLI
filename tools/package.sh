@@ -25,7 +25,8 @@ root="$work/$name"
 install -Dm755 "$cli" "$root/kokorobox"
 install -m755 install.sh "$root/"
 install -m644 version README.md LICENSE.txt "$root/"
-install -Dm644 docs/commands.md "$root/docs/commands.md"
+install -d "$root/docs"
+install -m644 docs/*.md "$root/docs/"
 # Only ship installer inputs. The installed CLI embeds its translation catalogs.
 for file in scripts/*.sh scripts/libs/*.sh scripts/lang/*/*.lang \
             scripts/starts/kokorobox.{service,openrc} bin/version bin/mihomo.sha256 \

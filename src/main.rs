@@ -18,6 +18,7 @@ mod service;
 mod status;
 mod subscription;
 mod traffic;
+mod update;
 
 use serde_json::Value;
 use std::os::unix::process::CommandExt;
@@ -163,6 +164,7 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
                 .is_some_and(|a| a.get_flag("json"));
             return schedule::run(l, op, hours, follow, json);
         }
+        Some(("update", m)) => return update::run(l, m),
         Some(("test", _)) => return config::probe(l),
         Some(("rules", m)) => {
             let (op, args) = m.subcommand().unwrap();

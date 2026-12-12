@@ -300,6 +300,7 @@ pub(crate) fn commands(l: &Locale, internal: bool) -> Command {
                         .help(l.tr("Follow new log entries").to_owned()),
                 ),
         )
+        .subcommand(crate::update::command(l))
         .subcommand(command(l, "test", "Test proxy connectivity"))
         .subcommand(
             command(l, "transparent", "Local transparent proxy")
