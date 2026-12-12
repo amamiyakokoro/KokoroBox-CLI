@@ -77,7 +77,7 @@ Run `kokorobox exec -- curl https://example.com` as an ordinary user to set prox
 
 ## Shell completion
 
-Run one of these commands in your current shell. It needs no root privileges.
+Starting with v1.3.0, both installers place Bash, Zsh and Fish completions in their standard directories. Open a new shell with completion enabled. The standalone installer preserves local edits. To load a completion manually, run the matching command in your current shell as a regular user.
 
 | Shell | Command |
 |---|---|
@@ -87,10 +87,10 @@ Run one of these commands in your current shell. It needs no root privileges.
 
 ## Install and upgrade
 
-See [Updates and rollback](update.md) for the update commands available from v1.1.0.
+See [Debian packages](debian.md) for APT installation and removal. See [Updates and rollback](update.md) for the update commands available from v1.1.0.
 
 The installer verifies Mihomo before stopping an existing service. It preserves your language, credentials, profile, routing mode and scheduled sync. If the replacement fails, it attempts to restore the previous installation and running state. Keep any recovery files listed by the installer if automatic recovery fails.
 
 Version 1.0 uses Rust for the CLI and Bash for setup. An older installation that still relies on Python to stop its own service needs its original runtime during that upgrade. For offline installation, supply `KOKOROBOX_MIHOMO_ARCHIVE=/path/to/mihomo.gz` alongside `KOKOROBOX_CLI_BIN`. Use the [pinned checksums](../bin/mihomo.sha256) from the version being installed.
 
-To package a native build, run `bash tools/package.sh` after `cargo build --release --locked`. A matching version tag runs the AMD64 and ARM64 test jobs before publishing the tested archives and a combined `SHA256SUMS` file.
+To package a native build, run `bash tools/package.sh` after `cargo build --release --locked`. A matching version tag runs the AMD64 and ARM64 test jobs before publishing the tested archives, Debian packages and a combined `SHA256SUMS` file.

@@ -21,13 +21,14 @@ jobs:
           pattern: linux-*
           merge-multiple: true
           path: dist
-      - name: Verify both tested archives and publish the release
+      - name: Verify archives and Debian packages before publishing
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          archives=(KokoroBox-CLI-"$GITHUB_REF_NAME"-linux-{amd64,arm64}.tar.gz)
+          archives=(KokoroBox-CLI-"$GITHUB_REF_NAME"-linux-{amd64,arm64}.tar.gz
+                    kokorobox-cli_"${GITHUB_REF_NAME#v}"-1_{amd64,arm64}.deb)
           for archive in "${archives[@]}"; do
             sha256sum "$archive" | cmp - "$archive.sha256"
           done

@@ -1,0 +1,18 @@
+[[ $1 == configure ]] || exit 0
+if [[ -e $root || -L $root ]]; then owned || refuse "$root"; fi
+check_paths
+for path in "${managed[@]}"; do
+    if [[ -e $path || -L $path ]]; then unchanged "$path" || refuse "$path"; fi
+done
+# Avoid opening a language picker in apt, including interactive package upgrades.
+# The CLI offers the picker on first interactive use.
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin LANG=C.UTF-8 \
+    KOKOROBOX_DPKG=1 KOKOROBOX_CLI_BIN="$payload/kokorobox" \
+    KOKOROBOX_MIHOMO_ARCHIVE="$payload/mihomo.gz" bash "$payload/install.sh" </dev/null
+owned
+tmp=$(mktemp "$root/.dpkg-files.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+for path in "${managed[@]}"; do
+    if [[ -f $path && ! -L $path ]]; then sha256sum -- "$path" >> "$tmp"; fi
+done
+mv -fT "$tmp" "$manifest"

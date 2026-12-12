@@ -1,0 +1,12 @@
+case $1 in install|upgrade) ;; *) exit 0 ;; esac
+if [[ $1 == install ]]; then
+    for path in "$payload" /run/kokorobox /run/kokorobox-proxy.json /etc/systemd/system/kokorobox-sync.{service,timer}; do
+        if [[ -e $path || -L $path ]]; then refuse "$path"; fi
+    done
+fi
+if [[ -e $root || -L $root ]]; then owned || refuse "$root"; fi
+check_paths
+check_vendor "$1"
+for path in "${managed[@]}"; do
+    if [[ -e $path || -L $path ]]; then unchanged "$path" || refuse "$path"; fi
+done

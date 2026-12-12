@@ -1,0 +1,35 @@
+# Common definitions embedded into each standalone maintainer script.
+root=/etc/KokoroBox
+payload=/usr/lib/kokorobox-cli
+marker=$root/.dpkg-managed
+manifest=$root/.dpkg-files.sha256
+umask 077
+owned() {
+    [[ -d $root && ! -L $root && $(stat -c '%u:%a' "$root") == 0:700 &&
+       -f $marker && ! -L $marker && $(stat -c %u "$marker") == 0 && $(<"$marker") == kokorobox-cli ]]
+}
+unchanged() {
+    [[ -f $manifest && ! -L $manifest && -f $1 && ! -L $1 ]] &&
+        grep -Fxq -- "$(sha256sum -- "$1")" "$manifest"
+}
+refuse() {
+    echo "kokorobox-cli: refusing to overwrite an unmanaged or modified path: $1" >&2
+    exit 1
+}
+check_vendor() {
+    # On retry after a failed configure, dpkg owns the newly unpacked completions
+    # while the previous CLI and its runtime manifest can still be live.
+    local path hashes
+    for path in "${vendor[@]}"; do
+        [[ -e $path || -L $path ]] || continue
+        [[ $1 != install && -f $path && ! -L $path ]] || refuse "$path"
+        hashes=$(dpkg-query --control-show kokorobox-cli md5sums)
+        grep -Fxq -- "$(cd / && md5sum -- "${path#/}")" <<<"$hashes" || refuse "$path"
+    done
+}
+check_paths() {
+    # Never follow a replaced directory while copying or removing managed files.
+    for dir in "$payload" "$root"/{auth,configs,lang,lang/{chs,cht,en},libs,ruleset,starts,yamls,yamls/.kokoro} /run/kokorobox; do
+        if [[ -L $dir ]]; then refuse "$dir"; fi
+    done
+}

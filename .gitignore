@@ -27,6 +27,7 @@ bin/dashboard/.tmp/
 /tools/v2b_api.sh
 /tools/*
 !/tools/package.sh
+!/tools/package-deb.sh
 /检出dev.bash
 /list.scp
 /.codex

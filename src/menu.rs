@@ -290,6 +290,30 @@ pub fn uninstall(l: &Locale) -> io::Result<i32> {
             }
         }
     }
+    // Remove only the exact standalone completions installed by install.sh.
+    for (shell, file) in [
+        (
+            "bash",
+            "/usr/local/share/bash-completion/completions/kokorobox",
+        ),
+        ("zsh", "/usr/local/share/zsh/site-functions/_kokorobox"),
+        (
+            "fish",
+            "/usr/local/share/fish/vendor_completions.d/kokorobox.fish",
+        ),
+    ] {
+        let original = Path::new(ROOT).join(".completions").join(shell);
+        let path = Path::new(file);
+        if path.canonicalize().is_ok_and(|p| p == path)
+            && path.is_file()
+            && original.is_file()
+            && original.canonicalize().is_ok_and(|p| p == original)
+            && fs::metadata(path)?.len() == fs::metadata(&original)?.len()
+            && fs::read(path)? == fs::read(original)?
+        {
+            fs::remove_file(path)?;
+        }
+    }
     fs::remove_dir_all(ROOT)?;
     fs::remove_dir_all(RUN)?;
     if systemd {

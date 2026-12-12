@@ -1,0 +1,13 @@
+# During upgrades the transactional installer stops and resumes the service.
+[[ $1 == remove ]] || exit 0
+check_vendor "$1"
+owned || exit 0
+check_paths
+cli=$payload/kokorobox
+"$cli" auto-sync off
+"$cli" stop
+if [[ -d /run/systemd/system && -f /etc/systemd/system/kokorobox.service ]]; then
+    systemctl disable kokorobox.service
+elif command -v rc-update >/dev/null && [[ -f /etc/init.d/kokorobox ]]; then
+    rc-update del kokorobox default || true
+fi

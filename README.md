@@ -68,11 +68,9 @@ See the [command guide](docs/commands.md) for node selection, latency tests, rou
 
 ## Development branch
 
-Try [per-command proxying and shell variables](docs/shell.md) with `kokorobox exec` and `kokorobox env`.
-
-Use [node search and favorites](docs/nodes.md) to compare nodes. Only an explicit choice or the `--apply` option switches the selected node.
-
-The [update guide](docs/update.md) covers checking releases, installing an approved Mihomo build and rolling back a CLI upgrade on `dev`.
+- [CLI updates and rollback](docs/update.md)
+- [Node search, favorites and latency tests](docs/nodes.md)
+- [Shell integration](docs/shell.md), [systemd timers](docs/timer.md) and [Debian packages](docs/debian.md)
 
 ## Build v1.0.0 from source
 

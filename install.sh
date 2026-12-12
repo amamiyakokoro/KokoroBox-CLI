@@ -390,6 +390,29 @@ fi
 # this commit point should restore a version that needs the Python scheduler.
 "$command_path" auto-sync upgrade
 trap - EXIT HUP INT TERM
+# Publish optional completions only after the installation commits. Private
+# originals distinguish our files from local edits without altering #compdef.
+install_completion() (
+    local shell=$1 path=$2 original=$live/.completions/$1 tmp
+    [[ $(readlink -m "$path") == "$path" && ! -L $path && ! -L $live/.completions ]] || return 0
+    if [[ -e $path ]]; then
+        [[ -f $path && -f $original && ! -L $original ]] && cmp -s "$path" "$original" || return 0
+    fi
+    mkdir -p -m 700 "$live/.completions" || return 1
+    (umask 022; mkdir -p "$(dirname "$path")") || return 1
+    tmp=$(mktemp "$path.XXXXXXXX") || return 1
+    trap 'rm -f -- "$tmp"' EXIT
+    "$command_path" completion "$shell" >"$tmp" && [[ -s $tmp ]] || return 1
+    install -m 600 "$tmp" "$transaction/$shell" &&
+        chmod 644 "$tmp" &&
+        mv -fT "$tmp" "$path" &&
+        mv -fT "$transaction/$shell" "$original"
+)
+if [[ ${KOKOROBOX_DPKG:-} != 1 ]]; then
+    install_completion bash /usr/local/share/bash-completion/completions/kokorobox || :
+    install_completion zsh /usr/local/share/zsh/site-functions/_kokorobox || :
+    install_completion fish /usr/local/share/fish/vendor_completions.d/kokorobox.fish || :
+fi
 cleanup
 exec 8>&-
 if [[ -n ${KOKOROBOX_UPDATE_FROM:-} ]]; then

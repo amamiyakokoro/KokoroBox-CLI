@@ -10,6 +10,15 @@ trap 'rm -rf "$work"' EXIT
 printf '#!/bin/sh\ntouch "$0.used"\nexit 1\n' >"$work/python3"
 chmod 700 "$work/python3"
 export PATH="$work:$PATH"
+completions=(/usr/local/share/bash-completion/completions/kokorobox
+             /usr/local/share/zsh/site-functions/_kokorobox
+             /usr/local/share/fish/vendor_completions.d/kokorobox.fish)
+shells=(bash zsh fish)
+for path in "${completions[@]}"; do [[ ! -e $path && ! -L $path ]]; done
+originals=/etc/KokoroBox/.completions
+# A preexisting completion is not ours, even if no ownership record exists yet.
+(umask 022; mkdir -p "$(dirname "${completions[2]}")")
+echo custom >"${completions[2]}"
 prompt='Choose a language'
 # Supply a different host preference to ensure the install waits for the user's choice.
 printf '%s\n' x 3 0 | KOKOROBOX_LANG=cht timeout 45 script -qec 'bash install.sh' /dev/null >"$work/install"
@@ -18,13 +27,33 @@ grep -Fq "KokoroBox-CLI installed." "$work/install"
 grep -Fq 'Enter 1–3' "$work/install"
 grep -Fq 'Kokoro subscriptions' "$work/install"
 [[ $(cat "$file") == en ]]
+[[ $(<"${completions[2]}") == custom && ! -e $originals/fish ]]
+rm "${completions[2]}"
+grep -q '^#compdef kokorobox' "${completions[1]}"
+echo '# local change' >>"${completions[1]}"
+# Simulate a previously installed generator with different output.
+echo '# old version' >"${completions[0]}"
+cp "${completions[0]}" "$originals/bash"
 printf '0\n' | timeout 15 script -qec kokorobox /dev/null >"$work/menu"
 grep -Fq 'Kokoro subscriptions' "$work/menu"
 if grep -Fq "$prompt" "$work/menu"; then exit 1; fi
 KOKOROBOX_LANG=cht timeout 45 script -qec 'bash install.sh' /dev/null </dev/null >"$work/upgrade"
 if grep -Fq "$prompt" "$work/upgrade"; then exit 1; fi
 [[ $(cat "$file") == en ]]
-echo 'First install, main menu handoff and saved language on upgrade passed.'
+grep -Fxq '# local change' "${completions[1]}"
+cp "$originals/zsh" "${completions[1]}"
+for i in "${!completions[@]}"; do
+    path=${completions[i]}
+    [[ $(stat -c '%u:%a' "$path") == 0:644 ]]
+    cmp "$path" "$originals/${shells[i]}"
+    cmp "$path" <(kokorobox completion "${shells[i]}")
+    while [[ $path != /usr/local ]]; do
+        path=$(dirname "$path")
+        (( 8#$(stat -c '%a' "$path") & 1 ))
+    done
+done
+sha256sum "${completions[@]}" >"$work/completions"
+echo 'First install, shell completions, main menu handoff and saved language on upgrade passed.'
 
 [[ $(stat -c '%u:%g:%a' /etc/KokoroBox) == 0:0:700 ]]
 [[ $(stat -c '%u:%g:%a' /etc/KokoroBox/configs/client.json) == 0:0:600 ]]
@@ -102,6 +131,7 @@ export PATH="$work:$PATH"
 if bash install.sh </dev/null >"$work/rollback" 2>&1; then exit 1; fi
 [[ -f $work/crontab.failed ]]
 grep -Fq "$INSTALL_ROLLBACK" "$work/rollback"
+sha256sum --check --status "$work/completions"
 cmp "$work/original" "$work/crontab.jobs"
 sha256sum --check --status "$work/before"
 sha256sum --check --status "$work/private"

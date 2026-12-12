@@ -1,0 +1,29 @@
+case $1 in remove|purge) ;; *) exit 0 ;; esac
+owned || exit 0
+check_paths
+for path in "${managed[@]}"; do
+    if unchanged "$path"; then
+        rm -f -- "$path"
+    elif [[ -e $path || -L $path ]]; then
+        echo "kokorobox-cli: preserving locally changed file $path" >&2
+    fi
+done
+if [[ -d /run/systemd/system ]]; then systemctl daemon-reload; fi
+rm -f "$manifest" /run/kokorobox-proxy.json /run/kokorobox/{config.yaml,core.log,core.log.1,core.pid,transparent,host-route,host-route.lock,install.lock,service.lock,schedule.lock,schedule-run.lock}
+rmdir /run/kokorobox "$root"/{starts,libs,lang/{chs,cht,en},lang} 2>/dev/null || true
+[[ $1 == purge ]] || exit 0
+# Preserve unrecognized files and user-created local YAML, even on purge.
+store=$root/yamls/.kokoro
+if [[ -L $root/yamls/config.yaml && $(readlink "$root/yamls/config.yaml") == .kokoro/current/config.yaml ]]; then
+    rm "$root/yamls/config.yaml"
+fi
+for generation in "$store"/profile-*; do
+    [[ -d $generation && ! -L $generation ]] || continue
+    [[ ${generation##*/} =~ ^profile-[A-Za-z0-9_-]+$ ]] || continue
+    [[ -f $generation/active.json || ( -L $store/current && $(readlink "$store/current") == "${generation##*/}" ) ]] || continue
+    rm -f "$generation"/{config.yaml,active.json,selections.json,url}
+    rmdir "$generation" 2>/dev/null || true
+done
+rm -f "$root"/{auth/session.json,cache.db,configs/{client.json,i18n.cfg,favorites.json}} \
+    "$store"/{current,login.pending,login.lock,lock,sync.json} "$marker"
+rmdir "$store" "$root"/{auth,configs,yamls,ruleset} "$root" 2>/dev/null || true

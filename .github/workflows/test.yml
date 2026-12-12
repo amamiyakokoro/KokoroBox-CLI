@@ -54,6 +54,9 @@ jobs:
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/$asset" \
             "https://github.com/MetaCubeX/mihomo/releases/download/$mihomo_version/$asset"
           (cd "$RUNNER_TEMP" && grep -F "  $asset" "$pkg/bin/mihomo.sha256" | sha256sum --check)
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" bash tools/package-deb.sh "$pkg/kokorobox" "$RUNNER_TEMP/$asset" "$PWD/dist"
+          (cd dist && sha256sum --check kokorobox-cli_*.deb.sha256)
+          sudo env KOKOROBOX_TEST_DISPOSABLE=1 bash tests/test_deb.sh "$PWD"/dist/kokorobox-cli_*.deb
           # The install test runs install.sh relative to its own tests/ directory.
           install -Dm644 tests/test_install_language.sh "$pkg/tests/test_install_language.sh"
           sudo env KOKOROBOX_CLI_BIN="$pkg/kokorobox" KOKOROBOX_MIHOMO_ARCHIVE="$RUNNER_TEMP/$asset" \
