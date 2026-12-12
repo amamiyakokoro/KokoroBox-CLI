@@ -1,14 +1,17 @@
 //! Proxy groups and explicit, bounded latency probes on the local Mihomo instance.
-use crate::{controller, status, Locale};
+use crate::{controller, preferences, service, status, Locale, ROOT};
 use curl::easy::Easy;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs,
     io::{self, Write},
+    path::Path,
     thread,
     time::Duration,
 };
 
+#[derive(PartialEq)]
 pub(crate) struct Group {
     pub(crate) name: String,
     pub(crate) kind: String,
@@ -49,6 +52,9 @@ impl Delay {
     }
 
     fn history(node: &Value) -> Self {
+        if node["alive"] == false {
+            return Self::Failed;
+        }
         node["history"]
             .as_array()
             .and_then(|list| list.last())
@@ -103,9 +109,44 @@ struct Catalog {
     groups: Vec<Group>,
     history: HashMap<String, Delay>,
     providers: HashMap<String, String>,
+    nodes: HashSet<String>,
 }
 
 impl Catalog {
+    // DIRECT, blocking actions and nested selectors can appear in GLOBAL and
+    // user groups. Never pick them as the fastest outbound.
+    fn register(&mut self, name: &str, node: &Value) {
+        self.history.insert(name.to_owned(), Delay::history(node));
+        let kind = node["type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if node.get("all").is_none()
+            && node["hidden"] != true
+            && !matches!(
+                kind.as_str(),
+                "" | "DIRECT"
+                    | "REJECT"
+                    | "REJECTDROP"
+                    | "REJECT-DROP"
+                    | "PASS"
+                    | "COMPATIBLE"
+                    | "DNS"
+                    | "SELECTOR"
+                    | "URLTEST"
+                    | "FALLBACK"
+                    | "LOADBALANCE"
+                    | "RELAY"
+            )
+            && !matches!(
+                name,
+                "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "DNS"
+            )
+        {
+            self.nodes.insert(name.to_owned());
+        }
+    }
+
     fn parse(response: &Value) -> io::Result<Self> {
         let proxies = response["proxies"]
             .as_object()
@@ -115,7 +156,7 @@ impl Catalog {
             if !valid(name) {
                 continue;
             }
-            catalog.history.insert(name.clone(), Delay::history(node));
+            catalog.register(name, node);
             let (Some(all), Some(kind)) = (node["all"].as_array(), node["type"].as_str()) else {
                 continue;
             };
@@ -149,12 +190,12 @@ impl Catalog {
             .map_err(|_| io::Error::other("Could not read Mihomo proxy groups."))?;
         let mut catalog = Self::parse(&data)?;
         // Provider-only members may be missing from /proxies.
-        let missing: HashSet<_> = catalog
+        let missing: HashSet<String> = catalog
             .groups
             .iter()
             .flat_map(|g| &g.members)
             .filter(|name| !catalog.history.contains_key(*name))
-            .map(String::as_str)
+            .cloned()
             .collect();
         if missing.is_empty() {
             return Ok(catalog);
@@ -171,10 +212,8 @@ impl Catalog {
                 continue;
             }
             for node in entry["proxies"].as_array().into_iter().flatten() {
-                if let Some(name) = node["name"].as_str().filter(|n| missing.contains(n)) {
-                    catalog
-                        .history
-                        .insert(name.to_owned(), Delay::history(node));
+                if let Some(name) = node["name"].as_str().filter(|n| missing.contains(*n)) {
+                    catalog.register(name, node);
                     catalog.providers.insert(name.to_owned(), provider.clone());
                 }
             }
@@ -204,6 +243,35 @@ impl Catalog {
             }
         }
         None
+    }
+
+    fn candidates(
+        &self,
+        group: Option<&str>,
+        global: bool,
+        favorites: Option<&Favorites>,
+    ) -> io::Result<(&Group, Vec<&str>)> {
+        let eligible = |name: &String| {
+            self.nodes.contains(name) && favorites.is_none_or(|saved| saved.contains(name))
+        };
+        let group = match group {
+            Some(name) => self.group(name)?,
+            None if global => self.group("GLOBAL")?,
+            None => self
+                .groups
+                .iter()
+                .filter(|g| g.selectable() && g.members.iter().any(eligible))
+                .min_by_key(|g| (g.name == "GLOBAL", !g.name.eq_ignore_ascii_case("proxy")))
+                .ok_or_else(|| io::Error::other("No matching nodes in a manual group."))?,
+        };
+        let mut seen = HashSet::new();
+        let targets = group
+            .members
+            .iter()
+            .filter(|n| eligible(n) && seen.insert(*n))
+            .map(String::as_str)
+            .collect();
+        Ok((group, targets))
     }
 
     fn targets<'a>(
@@ -285,11 +353,12 @@ pub(crate) fn list(
     l: &Locale,
     group: Option<&str>,
     json: bool,
-    sort_delay: bool,
+    filter: Filter,
     summary: bool,
 ) -> io::Result<i32> {
     let catalog = Catalog::load(&local()?)?;
     let mut out = io::stdout().lock();
+    let saved = filter.saved()?;
     let describe = |g: &Group| {
         let node = catalog.leaf(g);
         let d = catalog.delay(node.as_deref().unwrap_or(&g.selected));
@@ -316,10 +385,7 @@ pub(crate) fn list(
             }
             return Ok(0);
         }
-        let mut members: Vec<_> = g.members.iter().collect();
-        if sort_delay {
-            members.sort_by_key(|name| catalog.delay(name).ms().unwrap_or(u64::MAX));
-        }
+        let members = filter.members(&catalog, g, &saved, "");
         if json {
             let mut item = describe(g);
             item["members"] = members
@@ -330,13 +396,22 @@ pub(crate) fn list(
         } else {
             writeln!(out, "{}", g.label(l))?;
             for name in members {
-                let marker = if name == &g.selected { "*" } else { " " };
+                let marker = if name == g.selected { "*" } else { " " };
                 writeln!(out, "  {marker} {name}  {}", catalog.delay(name).label(l))?;
             }
         }
     } else {
-        let mut groups: Vec<_> = catalog.groups.iter().collect();
-        if sort_delay {
+        let mut groups: Vec<_> = catalog
+            .groups
+            .iter()
+            .filter(|g| {
+                !filter.reachable && !filter.favorites
+                    || catalog
+                        .leaf(g)
+                        .is_some_and(|node| filter.matches(&catalog, &saved, &node))
+            })
+            .collect();
+        if filter.sort {
             groups.sort_by_cached_key(|g| {
                 catalog
                     .leaf(g)
@@ -426,19 +501,10 @@ fn choose_from(
         Some(name) if g.members.iter().any(|m| m == name) => name.to_owned(),
         Some(_) => return Err(invalid("The proxy is not a member of this group.")),
         None => {
-            eprintln!("{}", g.label(l));
-            for (i, name) in g.members.iter().enumerate() {
-                let marker = if name == &g.selected { "*" } else { " " };
-                eprintln!(
-                    "  {}) {marker} {name}  {}",
-                    i + 1,
-                    catalog.delay(name).label(l)
-                );
-            }
-            let Some(i) = prompt(l, g.members.len())? else {
+            let Some(name) = pick_node(l, catalog, g)? else {
                 return Ok(None);
             };
-            g.members[i].clone()
+            name
         }
     };
     Ok(Some((g.name.clone(), selected)))
@@ -467,29 +533,15 @@ fn probe(local: &Value, name: &str, provider: Option<&str>) -> Delay {
     }
 }
 
-pub(crate) fn delay(
-    l: &Locale,
-    target: Option<&str>,
-    group: Option<&str>,
-    json: bool,
-) -> io::Result<i32> {
-    let local = local()?;
-    let catalog = Catalog::load(&local)?;
-    let mut results: Vec<_> = catalog
-        .targets(target, group)?
-        .into_iter()
-        .map(|n| (n, Delay::Unknown))
-        .collect();
-    if results.is_empty() {
-        return Err(io::Error::other("No proxies available for testing."));
-    }
-    let batch = results.len().div_ceil(8);
+fn measure<'a>(local: &Value, catalog: &Catalog, targets: Vec<&'a str>) -> Vec<(&'a str, Delay)> {
+    let mut results: Vec<_> = targets.into_iter().map(|n| (n, Delay::Unknown)).collect();
+    let batch = results.len().div_ceil(8).max(1);
     thread::scope(|scope| {
         for rows in results.chunks_mut(batch) {
             scope.spawn(|| {
                 for (name, result) in rows {
                     *result = probe(
-                        &local,
+                        local,
                         name,
                         catalog.providers.get(*name).map(String::as_str),
                     );
@@ -498,16 +550,350 @@ pub(crate) fn delay(
         }
     });
     results.sort_by_key(|(_, d)| d.ms().unwrap_or(u64::MAX));
+    results
+}
+
+pub(crate) fn delay(
+    l: &Locale,
+    target: Option<&str>,
+    group: Option<&str>,
+    json: bool,
+    reachable: bool,
+) -> io::Result<i32> {
+    let local = local()?;
+    let catalog = Catalog::load(&local)?;
+    let mut results = measure(&local, &catalog, catalog.targets(target, group)?);
+    if results.is_empty() {
+        return Err(io::Error::other("No proxies available for testing."));
+    }
+    if reachable {
+        results.retain(|(_, d)| d.ms().is_some());
+    }
+
     let mut out = io::stdout().lock();
     if json {
         let rows: Vec<_> = results.iter().map(|(name, d)| d.json(name)).collect();
         writeln!(out, "{}", json!({"results":rows}))?;
+    } else if results.is_empty() {
+        eprintln!("{}", l.tr("No reachable node. Selection unchanged."));
     } else {
         for (name, d) in &results {
             writeln!(out, "{name}  {}", d.label(l))?;
         }
     }
     Ok(i32::from(!results.iter().any(|(_, d)| d.ms().is_some())))
+}
+
+// Favorites are local names, never copies of entries from the subscription.
+type Favorites = BTreeSet<String>;
+
+fn read_favorites(path: &Path) -> io::Result<Favorites> {
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Favorites::new()),
+        other => other?,
+    };
+    serde_json::from_slice::<Favorites>(&bytes)
+        .ok()
+        .filter(|names| names.iter().all(|n| valid(n)))
+        .ok_or_else(|| io::Error::other("Invalid favorites file. Check configs/favorites.json."))
+}
+
+fn favorites_path() -> std::path::PathBuf {
+    Path::new(ROOT).join("configs/favorites.json")
+}
+
+fn edit_favorites(path: &Path, name: &str, add: bool) -> io::Result<bool> {
+    if !valid(name) {
+        return Err(invalid("Unknown proxy. Run kokorobox proxy list."));
+    }
+    let mut saved = read_favorites(path)?;
+    let changed = if add {
+        saved.insert(name.to_owned())
+    } else {
+        saved.remove(name)
+    };
+    if changed {
+        service::atomic_write(path, &serde_json::to_vec(&saved)?)?;
+    }
+    Ok(changed)
+}
+
+fn change_favorite(name: &str, add: bool) -> io::Result<bool> {
+    let _lock = service::service_lock()?;
+    // Allow removal while stopped, and after nodes disappear on a profile sync.
+    if add && !Catalog::load(&local()?)?.nodes.contains(name) {
+        return Err(invalid("Choose a node from kokorobox proxy search."));
+    }
+    edit_favorites(&favorites_path(), name, add)
+}
+
+pub(crate) fn favorite(
+    l: &Locale,
+    action: &str,
+    name: Option<&str>,
+    json: bool,
+) -> io::Result<i32> {
+    let mut out = io::stdout().lock();
+    if let Some(name) = name {
+        let add = action == "add";
+        let changed = change_favorite(name, add)?;
+        if json {
+            writeln!(
+                out,
+                "{}",
+                json!({"name":name,"favorite":add,"changed":changed})
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{}  {name}",
+                l.tr(if add { "Favorite" } else { "Not a favorite" })
+            )?;
+        }
+    } else {
+        let saved = read_favorites(&favorites_path())?;
+        if json {
+            writeln!(out, "{}", json!({"favorites":saved}))?;
+        } else if saved.is_empty() {
+            writeln!(out, "{}", l.tr("No favorites yet."))?;
+        } else {
+            for n in saved {
+                writeln!(out, "★ {n}")?;
+            }
+        }
+    }
+    Ok(0)
+}
+
+#[derive(Default)]
+pub(crate) struct Filter {
+    pub sort: bool,
+    pub reachable: bool,
+    pub favorites: bool,
+}
+
+impl Filter {
+    fn saved(&self) -> io::Result<Favorites> {
+        if self.favorites {
+            read_favorites(&favorites_path())
+        } else {
+            Ok(Favorites::new())
+        }
+    }
+    fn matches(&self, catalog: &Catalog, saved: &Favorites, name: &str) -> bool {
+        (!self.reachable || catalog.delay(name).ms().is_some())
+            && (!self.favorites || saved.contains(name))
+    }
+    fn members<'a>(
+        &self,
+        catalog: &Catalog,
+        group: &'a Group,
+        saved: &Favorites,
+        keyword: &str,
+    ) -> Vec<&'a str> {
+        let mut rows: Vec<_> = group
+            .members
+            .iter()
+            .map(String::as_str)
+            .filter(|n| {
+                self.matches(catalog, saved, n)
+                    && (keyword.is_empty() || n.to_lowercase().contains(keyword))
+            })
+            .collect();
+        if self.sort {
+            rows.sort_by_key(|n| catalog.delay(n).ms().unwrap_or(u64::MAX));
+        }
+        rows
+    }
+}
+
+fn pick_node(l: &Locale, catalog: &Catalog, g: &Group) -> io::Result<Option<String>> {
+    let mut filter = Filter::default();
+    let mut keyword = String::new();
+    let mut saved = read_favorites(&favorites_path())?;
+    loop {
+        let names = filter.members(catalog, g, &saved, &keyword);
+        eprintln!("{}", g.label(l));
+        for (i, name) in names.iter().enumerate() {
+            let marker = if name == &g.selected { "*" } else { " " };
+            let favorite = if saved.contains(*name) { "★" } else { " " };
+            eprintln!(
+                "  {}) {marker}{favorite} {name}  {}",
+                i + 1,
+                catalog.delay(name).label(l)
+            );
+        }
+        if names.is_empty() {
+            eprintln!("{}", l.tr("No matching entries."));
+        }
+        eprintln!(
+            "{}",
+            l.tr("Number to select · /text to search · / to clear · 0 to cancel")
+        );
+        eprint!(
+            "{} > ",
+            l.tr("f favorites · r reachable · s delay sort · +N/-N favorite/unfavorite")
+        );
+        io::stderr().flush()?;
+        let mut raw = String::new();
+        if io::stdin().read_line(&mut raw)? == 0 {
+            return Err(io::Error::other("Proxy selection ended before saving."));
+        }
+        let choice = raw.trim();
+        let at = |s: &str| names.get(s.parse::<usize>().ok()?.checked_sub(1)?).copied();
+        match choice {
+            "" | "0" | "q" | "Q" => return Ok(None),
+            "f" => filter.favorites = !filter.favorites,
+            "r" => filter.reachable = !filter.reachable,
+            "s" => filter.sort = !filter.sort,
+            s if s.starts_with('/') => keyword = s[1..].trim().to_lowercase(),
+            s if s.starts_with(['+', '-']) => {
+                if let Some(name) = at(&s[1..]) {
+                    if !catalog.nodes.contains(name) {
+                        eprintln!("{}", l.tr("Choose a node from kokorobox proxy search."));
+                        continue;
+                    }
+                    change_favorite(name, s.starts_with('+'))?;
+                    saved = read_favorites(&favorites_path())?;
+                }
+            }
+            s => {
+                if let Some(name) = at(s) {
+                    return Ok(Some(name.to_owned()));
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn search(
+    l: &Locale,
+    keyword: &str,
+    group: Option<&str>,
+    json: bool,
+    filter: Filter,
+) -> io::Result<i32> {
+    let catalog = Catalog::load(&local()?)?;
+    let saved = read_favorites(&favorites_path())?;
+    let groups = match group {
+        Some(name) => std::slice::from_ref(catalog.group(name)?),
+        None => catalog.groups.as_slice(),
+    };
+    let keyword = keyword.to_lowercase();
+    let mut by_name: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for g in groups {
+        for name in &g.members {
+            if catalog.nodes.contains(name)
+                && name.to_lowercase().contains(&keyword)
+                && filter.matches(&catalog, &saved, name)
+            {
+                let seen = by_name.entry(name).or_default();
+                if seen.last().copied() != Some(&g.name) {
+                    seen.push(&g.name);
+                }
+            }
+        }
+    }
+    let mut rows: Vec<_> = by_name.into_iter().collect();
+    if filter.sort {
+        rows.sort_by_key(|(n, _)| catalog.delay(n).ms().unwrap_or(u64::MAX));
+    }
+    let mut out = io::stdout().lock();
+    if json {
+        let items: Vec<_> = rows
+            .iter()
+            .map(|(n, groups)| {
+                let mut row = catalog.delay(n).json(n);
+                row["groups"] = json!(groups);
+                row["favorite"] = json!(saved.contains(*n));
+                row
+            })
+            .collect();
+        writeln!(out, "{}", json!({"nodes":items}))?;
+    } else if rows.is_empty() {
+        writeln!(out, "{}", l.tr("No matching entries."))?;
+    } else {
+        for (name, groups) in rows {
+            let star = if saved.contains(name) { "★ " } else { "" };
+            writeln!(
+                out,
+                "{star}{name}  {}  [{}]",
+                catalog.delay(name).label(l),
+                groups.join(", ")
+            )?;
+        }
+    }
+    Ok(0)
+}
+
+fn fastest<'a>(results: &[(&'a str, Delay)], selected: &str) -> Option<(&'a str, u64)> {
+    results
+        .iter()
+        .filter_map(|(n, d)| Some((*n, d.ms()?)))
+        .min_by_key(|(n, ms)| (*ms, *n != selected))
+}
+
+pub(crate) fn best(
+    l: &Locale,
+    name: Option<&str>,
+    json: bool,
+    only_saved: bool,
+    apply: bool,
+) -> io::Result<i32> {
+    let prefs = local()?;
+    let pid = status::core_pid();
+    let profile = || fs::read_link(Path::new(ROOT).join("yamls/.kokoro/current")).ok();
+    let generation = profile();
+    let catalog = Catalog::load(&prefs)?;
+    let saved = only_saved
+        .then(|| read_favorites(&favorites_path()))
+        .transpose()?;
+    let global = name.is_none() && preferences::configured(&prefs)? == "global";
+    let (group, targets) = catalog.candidates(name, global, saved.as_ref())?;
+    if apply && !group.selectable() {
+        return Err(invalid(
+            "This proxy group does not support manual selection.",
+        ));
+    }
+    let results = measure(&prefs, &catalog, targets);
+    let winner = fastest(&results, &group.selected);
+    let mut changed = false;
+    if let (true, Some((node, _))) = (apply, winner) {
+        // Never hold the service lock while probing. Refuse to overwrite
+        // another choice or a new subscription that arrived during the test.
+        let _lock = service::service_lock()?;
+        let fresh = local()?;
+        let current = Catalog::load(&fresh)?;
+        if status::core_pid() != pid
+            || profile() != generation
+            || fresh != prefs
+            || current.group(&group.name).ok() != Some(group)
+            || !current.nodes.contains(node)
+            || (only_saved && !read_favorites(&favorites_path())?.contains(node))
+        {
+            return Err(io::Error::other(
+                "Proxy group changed. Select a node again.",
+            ));
+        }
+        changed = preferences::activate(group, node)?;
+    }
+    if json {
+        println!(
+            "{}",
+            json!({"group":group.name,"node":winner.map(|(n,_)|n),"delay_ms":winner.map(|(_,ms)|ms),
+            "tested":results.len(),"applied":apply && winner.is_some(),"changed":changed})
+        );
+    } else if let Some((node, ms)) = winner {
+        let label = l.tr(if apply { "Selected" } else { "Preview only" });
+        println!("{} → {node}  {ms} ms  ({label})", group.name);
+    } else {
+        eprintln!(
+            "{}  {}",
+            group.name,
+            l.tr("No reachable node. Selection unchanged.")
+        );
+    }
+    Ok(i32::from(winner.is_none()))
 }
 
 #[cfg(test)]
@@ -616,6 +1002,57 @@ mod tests {
         assert_eq!(probe(&local, "Node / 1", None), Delay::Ok(39));
         assert_eq!(probe(&local, "Node / 1", None), Delay::Timeout);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn best_only_probes_real_nodes_and_preserves_equal_speed_choices() {
+        let catalog=Catalog::parse(&json!({"proxies":{
+            "Proxy":{"type":"Selector","all":["DIRECT","Alias","Auto","Fast","Slow","Fast","Blocked"],"now":"Slow"},
+            "GLOBAL":{"type":"Selector","all":["Slow"],"now":"Slow"},
+            "Alias":{"type":"Direct"},
+            "Auto":{"type":"URLTest","all":["Fast"]},
+            "Blocked":{"type":"RejectDrop"},
+            "Fast":{"type":"Vmess","history":[{"delay":12}]},
+            "Slow":{"type":"Vless","history":[{"delay":9}],"alive":false},
+            "DIRECT":{"type":"Direct"}
+        }})).unwrap();
+        assert_eq!(
+            catalog.candidates(None, false, None).unwrap().1,
+            ["Fast", "Slow"]
+        );
+        assert_eq!(catalog.candidates(None, true, None).unwrap().1, ["Slow"]);
+        let saved = Favorites::from(["Fast".to_string()]);
+        assert_eq!(
+            catalog.candidates(None, false, Some(&saved)).unwrap().1,
+            ["Fast"]
+        );
+        assert_eq!(catalog.delay("Slow"), Delay::Failed);
+        let results = [
+            ("Bad", Delay::Failed),
+            ("Lost", Delay::Timeout),
+            ("Fast", Delay::Ok(4)),
+            ("Slow", Delay::Ok(4)),
+        ];
+        assert_eq!(fastest(&results, "Slow"), Some(("Slow", 4)));
+        assert_eq!(fastest(&results[..2], "Slow"), None);
+    }
+
+    #[test]
+    fn favorites_keep_only_names_and_do_not_replace_invalid_data() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("favorites.json");
+        let name = "東京 / B + 1";
+        assert!(edit_favorites(&path, name, true).unwrap());
+        assert!(!edit_favorites(&path, name, true).unwrap());
+        assert!(read_favorites(&path).unwrap().contains(name));
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(edit_favorites(&path, name, false).unwrap());
+        assert!(!edit_favorites(&path, name, false).unwrap());
+        assert!(edit_favorites(&path, "https://hidden", true).is_err());
+        fs::write(&path, b"[bad").unwrap();
+        assert!(edit_favorites(&path, name, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"[bad");
     }
 
     #[test]

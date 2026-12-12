@@ -25,6 +25,8 @@ With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily 
 
 ## Live controls
 
+See [Finding and selecting nodes](nodes.md) for search, favorites, latency filters and explicit switching.
+
 ```sh
 sudo kokorobox proxy list
 sudo kokorobox proxy select             # Interactive group and node selection

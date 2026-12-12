@@ -29,7 +29,7 @@ fn token<'a>(doc: &'a Value, key: &str) -> Result<&'a str> {
             "Invalid Kokoro token response. Sign in again.",
         ))
 }
-fn save_tokens(bytes: &api::Response) -> Result<Value> {
+fn save_tokens(bytes: &api::Response, previous: Option<&Value>) -> Result<Value> {
     let t = api::object(bytes)?;
     let invalid = || Error::Message("Invalid Kokoro token response. Sign in again.");
     if !t["token_type"]
@@ -47,8 +47,11 @@ fn save_tokens(bytes: &api::Response) -> Result<Value> {
             .map(|n| now + n as f64)
             .ok_or_else(invalid)
     };
-    let session = json!({"access_token":token(&t,"access_token")?, "refresh_token":token(&t,"refresh_token")?,
+    let mut session = json!({"access_token":token(&t,"access_token")?, "refresh_token":token(&t,"refresh_token")?,
         "access_expires":expires("expires_in")?, "refresh_expires":expires("refresh_expires_in")?});
+    if let Some(name) = previous.and_then(display_name) {
+        session["username"] = Value::String(name.to_owned());
+    }
     let dest = Path::new(ROOT).join(SESSION);
     let dir = dest.parent().unwrap();
     fs::DirBuilder::new()
@@ -174,7 +177,7 @@ pub fn login(l: &Locale, store: &Path) -> Result<()> {
         return Err(Error::Message(CANCELLED));
     }
     fs::remove_file(pending)?;
-    save_tokens(&result?)?;
+    save_tokens(&result?, None)?;
     Ok(())
 }
 
@@ -244,7 +247,7 @@ fn refresh(session: &Value) -> Result<Value> {
             Format::Json,
             TIMEOUT,
         ) {
-            Ok(bytes) => return save_tokens(&bytes),
+            Ok(bytes) => return save_tokens(&bytes, Some(session)),
             Err(Error::Http { status: 401, .. }) => (),
             Err(e) => return Err(e),
         }
@@ -270,6 +273,31 @@ pub fn authorized(url: &str, body: &Body, format: Format) -> Result<api::Respons
         result => result,
     }
 }
+fn display_name(doc: &Value) -> Option<&str> {
+    doc["username"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+}
+
+pub(crate) fn cached_name() -> Option<String> {
+    let file = fs::File::open(Path::new(ROOT).join(SESSION)).ok()?;
+    let session: Value = serde_json::from_reader(file).ok()?;
+    display_name(&session).map(str::to_owned)
+}
+
+// Called with the subscription lock held. Keep the optional menu label in
+// the private session so that logout always removes it with the credentials.
+fn cache_name(user: &Value) -> Result<()> {
+    let path = Path::new(ROOT).join(SESSION);
+    let mut session: Value = serde_json::from_reader(fs::File::open(&path)?)?;
+    let name = display_name(user);
+    if display_name(&session) != name {
+        session["username"] = json!(name);
+        crate::service::atomic_write(&path, &serde_json::to_vec(&session)?)?;
+    }
+    Ok(())
+}
+
 pub fn account() -> Result<Value> {
     let user = api::object(&authorized(&format!("{API}/me"), &Body::Get, Format::Json)?)?;
     if !user["osu_id"]
@@ -278,6 +306,7 @@ pub fn account() -> Result<Value> {
     {
         return Err(Error::Message("Invalid Kokoro account response."));
     }
+    let _ = cache_name(&user);
     Ok(user)
 }
 pub fn logout(store: &Path) -> Result<()> {

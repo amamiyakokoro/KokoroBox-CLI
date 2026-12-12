@@ -12,14 +12,13 @@ type Entry = (&'static str, &'static str, &'static str);
 const MAIN: &[Entry] = &[
     ("1", "Kokoro subscriptions", "@subscriptions"),
     ("2", "Start / Restart Service", "@start"),
-    ("3", "Settings", "@settings"),
-    ("4", "Stop service", "stop"),
-    ("5", "Status", "status"),
-    ("6", "Local logs", "logs"),
-    ("7", "Test connection", "test"),
-    ("8", "Local diagnostics", "doctor"),
-    ("9", "Proxy groups and mode", "@proxy"),
-    ("r", "Rules and connections", "@rules"),
+    ("3", "Proxy nodes", "@proxy"),
+    ("4", "Proxy mode", "@mode"),
+    ("5", "Rules and connections", "@rules"),
+    ("6", "Settings", "@settings"),
+    ("7", "Diagnostics and logs", "@diagnostics"),
+    ("8", "Updates", "@updates"),
+    ("9", "Stop service", "@stop"),
 ];
 const SUB: &[Entry] = &[
     ("l", "Sign in to Kokoro", "login"),
@@ -46,11 +45,33 @@ const PROXY: &[Entry] = &[
     ("2", "Select a node", "proxy select"),
     ("3", "Test current selections", "proxy delay"),
     ("4", "Test a group", "@group"),
-    ("5", "Rule mode", "mode rule"),
-    ("6", "Global mode", "mode global"),
-    ("7", "Direct mode", "mode direct"),
-    ("8", "Live traffic (Ctrl+C)", "traffic"),
-    ("9", "Follow logs (Ctrl+C)", "logs -f"),
+    ("5", "Search nodes", "@search"),
+    ("6", "Favorites", "proxy favorite list"),
+    ("7", "Find the fastest node", "proxy best"),
+    (
+        "8",
+        "Test and switch to the fastest node",
+        "proxy best --apply",
+    ),
+];
+const MODE: &[Entry] = &[
+    ("1", "Rule mode", "mode rule"),
+    ("2", "Global mode", "mode global"),
+    ("3", "Direct mode", "mode direct"),
+];
+const DIAGNOSTICS: &[Entry] = &[
+    ("1", "Status", "status"),
+    ("2", "Local diagnostics", "doctor"),
+    ("3", "Test connection", "test"),
+    ("4", "Live traffic (Ctrl+C)", "traffic"),
+    ("5", "Local logs", "logs"),
+    ("6", "Follow logs (Ctrl+C)", "logs -f"),
+];
+const UPDATES: &[Entry] = &[
+    ("1", "Check for updates", "update check"),
+    ("2", "Update KokoroBox-CLI", "update"),
+    ("3", "Update Mihomo", "update core"),
+    ("4", "Restore previous installation", "update rollback"),
 ];
 const RULES: &[Entry] = &[
     ("1", "Active rules", "rules list"),
@@ -129,16 +150,21 @@ pub fn run() -> io::Result<i32> {
         let (title, entries) = match page {
             "@subscriptions" => ("Kokoro subscriptions", SUB),
             "@settings" => ("Settings", SETTINGS),
-            "@proxy" => ("Proxy groups and mode", PROXY),
+            "@proxy" => ("Proxy nodes", PROXY),
+            "@diagnostics" => ("Diagnostics and logs", DIAGNOSTICS),
+            "@mode" => ("Proxy mode", MODE),
+            "@updates" => ("Updates", UPDATES),
             "@rules" => ("Rules and connections", RULES),
             _ => ("", MAIN),
         };
         if page == "main" {
             println!("\nKokoroBox-CLI v{VERSION}");
             if tty {
+                println!("  ──────────────────────────────────");
                 if let Err(e) = status::summary(&l) {
                     eprintln!("{}", l.tr(&e.to_string()));
                 }
+                println!("  ──────────────────────────────────");
             }
         } else {
             println!("\n{}", l.tr(title));
@@ -153,7 +179,7 @@ pub fn run() -> io::Result<i32> {
                     }
                 );
             }
-            if page == "@proxy" {
+            if page == "@mode" {
                 invoke(&["mode"])?;
             }
         }
@@ -184,6 +210,19 @@ pub fn run() -> io::Result<i32> {
                 page = "@subscriptions"
             }
             "@start" => invoke(&["restart"])?,
+            "@stop" => {
+                let confirm = read(&format!("{} ", l.tr("Stop the local service? [y/N]")))?;
+                if confirm.is_some_and(|s| s.eq_ignore_ascii_case("y")) {
+                    invoke(&["stop"])?;
+                }
+            }
+            "@search" => {
+                if let Some(term) = read(&format!("{} > ", l.tr("Search nodes")))? {
+                    if !term.is_empty() {
+                        invoke(&["proxy", "search", "--", &term])?;
+                    }
+                }
+            }
             "@language" => {
                 language(Some(l.tr("Back")))?;
                 l = Locale::load();
@@ -261,7 +300,16 @@ mod tests {
     fn menu_actions_use_public_commands() {
         let l = Locale::load();
         let cli = crate::cli::build(&l);
-        for page in [MAIN, SUB, SETTINGS, PROXY, RULES] {
+        for page in [
+            MAIN,
+            SUB,
+            SETTINGS,
+            PROXY,
+            MODE,
+            DIAGNOSTICS,
+            UPDATES,
+            RULES,
+        ] {
             for &(_, _, action) in page {
                 if !action.starts_with('@') {
                     let result = cli.clone().try_get_matches_from(

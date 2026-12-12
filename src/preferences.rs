@@ -36,19 +36,8 @@ pub(crate) fn select(
     let current = proxy::groups()?
         .into_iter()
         .find(|g| g.name == name)
-        .filter(|g| g.selectable() && g.members.contains(&target))
         .ok_or_else(|| io::Error::other("Proxy group changed. Select a node again."))?;
-    let changed = current.selected != target;
-    if changed {
-        let local = controller::local()?;
-        let path = format!("/proxies/{}", Easy::new().url_encode(name.as_bytes()));
-        change(&local, "PUT", &path, json!({"name":target}))?;
-        // Mihomo persists valid selector choices in its own cache (store-selected).
-        let selected = controller::get(&local, &path, Duration::from_secs(2))?;
-        if selected["now"] != target {
-            return Err(io::Error::other("Could not confirm proxy selection."));
-        }
-    }
+    let changed = activate(&current, &target)?;
     if json {
         println!(
             "{}",
@@ -58,6 +47,27 @@ pub(crate) fn select(
         println!("{name} → {target}");
     }
     Ok(0)
+}
+
+// Caller holds the service lock and has just reread the live selector.
+pub(crate) fn activate(group: &proxy::Group, target: &str) -> io::Result<bool> {
+    if !group.selectable() || !group.members.iter().any(|m| m == target) {
+        return Err(io::Error::other(
+            "Proxy group changed. Select a node again.",
+        ));
+    }
+    let changed = group.selected != target;
+    if changed {
+        let local = controller::local()?;
+        let path = format!("/proxies/{}", Easy::new().url_encode(group.name.as_bytes()));
+        change(&local, "PUT", &path, json!({"name":target}))?;
+        // Mihomo persists valid selector choices in its own cache (store-selected).
+        let selected = controller::get(&local, &path, Duration::from_secs(2))?;
+        if selected["now"] != target {
+            return Err(io::Error::other("Could not confirm proxy selection."));
+        }
+    }
+    Ok(changed)
 }
 
 pub(crate) fn configured(local: &Value) -> io::Result<&str> {

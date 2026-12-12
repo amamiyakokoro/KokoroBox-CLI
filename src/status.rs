@@ -406,26 +406,30 @@ pub(crate) fn summary(l: &Locale) -> io::Result<i32> {
         status.port,
         l.tr(status.route_label())
     );
+    let name = (status.session == "saved")
+        .then(crate::auth::cached_name)
+        .flatten();
     println!(
         "  {}  {}",
         l.tr("Kokoro account"),
-        l.tr(status.session_label())
+        name.as_deref().unwrap_or(l.tr(status.session_label()))
     );
-    if status.live {
-        print!("  ");
-        status.write_proxy(l, &mut io::stdout().lock())?;
-    }
+    print!("  ");
+    status.write_proxy(l, &mut io::stdout().lock())?;
     if remote(sub) {
         let plan = sub["plan"].as_str().unwrap_or(l.tr(source(sub)));
         let protocol = sub["protocol"].as_str().unwrap_or(l.tr("Default"));
         println!("  {plan} · {protocol} · {}", l.tr(state(sub)));
+        let mut details = Vec::new();
         if sub["used_bytes"].is_u64() {
-            let mut line = format!("  {}  {}", l.tr("Usage"), usage(sub, l));
-            if !sub["expires_at"].is_null() {
-                let expiry = timestamp(&sub["expires_at"], l.tr("Unknown"));
-                line.push_str(&format!(" · {}  {expiry}", l.tr("Expires")));
-            }
-            println!("{line}");
+            details.push(format!("{}  {}", l.tr("Usage"), usage(sub, l)));
+        }
+        if !sub["expires_at"].is_null() {
+            let expiry = timestamp(&sub["expires_at"], l.tr("Unknown"));
+            details.push(format!("{}  {expiry}", l.tr("Expires")));
+        }
+        if !details.is_empty() {
+            println!("  {}", details.join(" · "));
         }
         if sub["last_result"] == "failed" {
             println!("  {}  {}", l.tr("Last sync"), l.tr("Failed"));

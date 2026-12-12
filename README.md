@@ -68,6 +68,8 @@ See the [command guide](docs/commands.md) for node selection, latency tests, rou
 
 ## Development branch
 
+Use [node search and favorites](docs/nodes.md) to compare nodes. Only an explicit choice or the `--apply` option switches the selected node.
+
 The [update guide](docs/update.md) covers checking releases, installing an approved Mihomo build and rolling back a CLI upgrade on `dev`.
 
 ## Build v1.0.0 from source

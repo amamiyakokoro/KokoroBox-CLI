@@ -18,7 +18,7 @@ for choice in 2 1 3; do
         3) lang=en; first='Kokoro subscriptions'; second='Start / Restart Service'; login='Sign in to Kokoro'; help='Interactive menu' ;;
     esac
     # Visit subscriptions before switching so its catalog must be reloaded in this process.
-    printf '%s\n' 1 0 3 b "$choice" 0 1 w 0 0 | timeout 20 kokorobox -l >"$work/menu" 2>&1
+    printf '%s\n' 1 0 6 b "$choice" 0 1 w 0 0 | timeout 20 kokorobox -l >"$work/menu" 2>&1
     sed -E 's/\x1b\[[0-9;]*[mG]//g' "$work/menu" >"$work/plain"
     grep -Fq "1) $first" "$work/plain"
     grep -Fq "2) $second" "$work/plain"
@@ -31,18 +31,18 @@ for choice in 2 1 3; do
     kokorobox completion fish >"$work/completion.fish"
     if command -v zsh >/dev/null; then zsh -n "$work/completion.zsh"; fi
     if command -v fish >/dev/null; then fish -n "$work/completion.fish"; fi
-    printf '%s\n' 3 0 6 9 0 r 7 0 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
+    printf '%s\n' 3 0 4 0 5 7 0 6 0 7 5 0 8 0 9 n 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
     case "$lang" in
-        chs) logs=本地日志; doctor=本机诊断; proxy=代理节点与模式; traffic=实时流量; stopped=已停止 ;;
-        cht) logs=本機日誌; doctor=本機診斷; proxy=代理節點與模式; traffic=即時流量; stopped=已停止 ;;
-        en) logs='Local logs'; doctor='Local diagnostics'; proxy='Proxy groups and mode'; traffic='Live traffic'; stopped=stopped ;;
+        chs) logs=本地日志; doctor=本机诊断; proxy=代理节点; updates=更新; traffic=实时流量; stopped=已停止 ;;
+        cht) logs=本機日誌; doctor=本機診斷; proxy=代理節點; updates=更新; traffic=即時流量; stopped=已停止 ;;
+        en) logs='Local logs'; doctor='Local diagnostics'; proxy='Proxy nodes'; updates=Updates; traffic='Live traffic'; stopped=stopped ;;
     esac
     grep -Fq "$logs" "$work/sections"
-    grep -Fq "8) $doctor" "$work/sections"
-    grep -Fq "9) $proxy" "$work/sections"
-    grep -Fq "r) " "$work/sections"
+    grep -Fq "2) $doctor" "$work/sections"
+    grep -Fq "3) $proxy" "$work/sections"
+    grep -Fq "8) $updates" "$work/sections"
     grep -Fq 'kokorobox rules custom' "$work/sections"
-    grep -Fq "8) $traffic" "$work/sections"
+    grep -Fq "4) $traffic" "$work/sections"
     # Only an interactive terminal should show the summary on each redraw.
     if grep -Fq '127.0.0.1:' "$work/plain"; then exit 1; fi
     printf '0\n' | timeout 20 script -qec kokorobox /dev/null >"$work/tty"

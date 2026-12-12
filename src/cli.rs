@@ -139,20 +139,90 @@ fn proxy_commands(l: &Locale) -> Command {
             .value_name("NODE")
             .value_parser(NonEmptyStringValueParser::new())
     };
+    let favorites = || {
+        Arg::new("favorites")
+            .long("favorites")
+            .action(ArgAction::SetTrue)
+            .help(l.tr("Only include favorite nodes").to_owned())
+    };
+    let reachable = || {
+        Arg::new("reachable")
+            .long("reachable")
+            .action(ArgAction::SetTrue)
+            .help(l.tr("Only show successful delay measurements").to_owned())
+    };
+    let sort = || {
+        Arg::new("sort")
+            .long("sort")
+            .value_parser(["delay"])
+            .value_name("delay")
+            .hide_possible_values(true)
+            .help(l.tr("Sort by measured delay").to_owned())
+    };
     let list = |name, about| {
-        command(l, name, about).arg(group()).arg(json_flag(l)).arg(
-            Arg::new("sort")
-                .long("sort")
-                .value_parser(["delay"])
-                .value_name("delay")
-                .hide_possible_values(true)
-                .help(l.tr("Sort by measured delay").to_owned()),
-        )
+        command(l, name, about)
+            .arg(group())
+            .arg(json_flag(l))
+            .arg(sort())
+            .arg(if name == "show" {
+                reachable().conflicts_with("group")
+            } else {
+                reachable()
+            })
+            .arg(if name == "show" {
+                favorites().conflicts_with("group")
+            } else {
+                favorites()
+            })
+    };
+    let scoped = || {
+        group()
+            .long("group")
+            .help(l.tr("Limit to this group").to_owned())
     };
     command(l, "proxy", "View and select proxies")
         .subcommand_required(true)
         .subcommand(list("list", "List groups or the members of a group"))
         .subcommand(list("show", "Show current group selections"))
+        .subcommand(
+            command(l, "search", "Find nodes by name")
+                .arg(
+                    Arg::new("keyword")
+                        .value_name("KEYWORD")
+                        .required(true)
+                        .value_parser(NonEmptyStringValueParser::new()),
+                )
+                .arg(scoped())
+                .arg(json_flag(l))
+                .arg(sort())
+                .arg(reachable())
+                .arg(favorites()),
+        )
+        .subcommand(
+            command(l, "best", "Test nodes and report the lowest delay")
+                .arg(scoped())
+                .arg(json_flag(l))
+                .arg(favorites())
+                .arg(
+                    Arg::new("apply")
+                        .long("apply")
+                        .action(ArgAction::SetTrue)
+                        .help(
+                            l.tr("Select the fastest reachable node in the group")
+                                .to_owned(),
+                        ),
+                ),
+        )
+        .subcommand(
+            command(l, "favorite", "Manage local favorite nodes")
+                .alias("favorites")
+                .arg(json_flag(l).global(true))
+                .subcommand(command(l, "list", "List favorite nodes"))
+                .subcommand(command(l, "add", "Save a favorite node").arg(node().required(true)))
+                .subcommand(
+                    command(l, "remove", "Remove a favorite node").arg(node().required(true)),
+                ),
+        )
         .subcommand(
             command(l, "select", "Select a node by name or interactively")
                 .arg(group())
@@ -172,6 +242,7 @@ fn proxy_commands(l: &Locale) -> Command {
                     .conflicts_with("node")
                     .help(l.tr("Test all members of this group").to_owned()),
             )
+            .arg(reachable())
             .arg(json_flag(l)),
         )
 }
@@ -379,6 +450,32 @@ mod tests {
             code: "en",
             messages: Value::Null,
         })
+    }
+
+    #[test]
+    fn proxy_actions_validate_arguments() {
+        for invalid in [
+            "proxy search",
+            "proxy best --group",
+            "proxy best --apply Tokyo",
+            "proxy favorite add",
+            "proxy favorite remove",
+            "proxy favorite add Tokyo London",
+            "proxy search Tokyo --sort unknown",
+            "proxy show Tokyo --favorites",
+        ] {
+            let args = std::iter::once("kokorobox").chain(invalid.split_ascii_whitespace());
+            assert!(parser().try_get_matches_from(args).is_err(), "{invalid}");
+        }
+        for valid in [
+            "proxy search Tokyo --reachable --sort delay --favorites",
+            "proxy best",
+            "proxy best --apply --group Test --favorites --json",
+            "proxy favorite add Tokyo --json",
+        ] {
+            let args = std::iter::once("kokorobox").chain(valid.split_ascii_whitespace());
+            assert!(parser().try_get_matches_from(args).is_ok(), "{valid}");
+        }
     }
 
     #[test]

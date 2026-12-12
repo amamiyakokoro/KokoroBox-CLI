@@ -187,15 +187,41 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
         Some(("connections", m)) => return rules::run(l, "connections", None, m.get_flag("json")),
         Some(("proxy", m)) => {
             let (op, args) = m.subcommand().unwrap();
+            let json = args.get_flag("json");
+            if op == "favorite" {
+                let (action, a) = args.subcommand().unwrap_or(("list", args));
+                let name = if action == "list" {
+                    None
+                } else {
+                    a.get_one::<String>("node").map(String::as_str)
+                };
+                return proxy::favorite(l, action, name, json);
+            }
             let group = args.get_one::<String>("group").map(String::as_str);
             let node = || args.get_one::<String>("node").map(String::as_str);
-            let json = args.get_flag("json");
+            let filter = || proxy::Filter {
+                sort: args.contains_id("sort"),
+                reachable: args.get_flag("reachable"),
+                favorites: args.get_flag("favorites"),
+            };
             return match op {
-                "list" | "show" => {
-                    proxy::list(l, group, json, args.contains_id("sort"), op == "show")
-                }
+                "list" | "show" => proxy::list(l, group, json, filter(), op == "show"),
+                "search" => proxy::search(
+                    l,
+                    args.get_one::<String>("keyword").unwrap(),
+                    group,
+                    json,
+                    filter(),
+                ),
+                "best" => proxy::best(
+                    l,
+                    group,
+                    json,
+                    args.get_flag("favorites"),
+                    args.get_flag("apply"),
+                ),
                 "select" => preferences::select(l, group, node(), json),
-                "delay" => proxy::delay(l, node(), group, json),
+                "delay" => proxy::delay(l, node(), group, json, args.get_flag("reachable")),
                 _ => unreachable!("clap validated the proxy command"),
             };
         }

@@ -127,6 +127,10 @@ touch "$work/require-refresh"
 whoami_pid=$!
 "$cli" sync >>"$work/log"
 wait "$whoami_pid"
+printf '0\n' | timeout 15 script -qec "$cli" /dev/null >"$work/header"
+grep -Fq 'Kokoro account  Fixture User' "$work/header"
+[[ $(stat -c %a "$session") == 600 ]]
+if "$cli" status --json | grep -F 'Fixture User'; then exit 1; fi
 # Login and the command used by cron must preserve the imported source.
 "$cli" status >"$work/status"
 grep -Fq 'Subscription source  External link' "$work/status"
