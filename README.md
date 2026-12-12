@@ -16,12 +16,12 @@ A GNU/Linux command-line client for Kokoro subscriptions and [Mihomo](https://gi
 - Kokoro account subscriptions and Kokoro Mihomo links, with manual or scheduled sync
 - Local HTTP/SOCKS and optional TUN transparent proxy
 
-## Install v0.3.1
+## Install v1.0.0
 
 Prebuilt archives support Linux AMD64 and ARM64 on Debian 12+ and Ubuntu 24.04+. Each includes the CLI, installer, and rule data.
 
 ```sh
-sudo apt-get install bash python3 python3-yaml curl ca-certificates iproute2 util-linux passwd
+sudo apt-get install bash curl ca-certificates iproute2 util-linux passwd
 
 (
     set -e
@@ -30,7 +30,7 @@ sudo apt-get install bash python3 python3-yaml curl ca-certificates iproute2 uti
         aarch64|arm64) arch=arm64 ;;
         *) echo "Build from source for this architecture." >&2; exit 1 ;;
     esac
-    version=v0.3.1
+    version=v1.0.0
     archive="KokoroBox-CLI-$version-linux-$arch.tar.gz"
     release="https://github.com/amamiyakokoro/KokoroBox-CLI/releases/download/$version"
     curl -fLO "$release/$archive"
@@ -64,16 +64,16 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 | `transparent on` | Enable local transparent proxying with nftables and TUN |
 | `stop`, `restart`, `logs`, `test` | Manage and diagnose the service |
 
-## Build 1.0.0 from source
+See the [command guide](docs/commands.md) for node selection, latency tests, routing modes, cloud rules, shell completion and JSON output.
 
-The `dev` branch adds live node selection, latency tests, routing modes, cloud rule editing and shell completion. See the [command guide](docs/commands.md) for examples, JSON output and exit codes.
+## Build v1.0.0 from source
 
 Use Rust/Cargo 1.85 or newer. Python is no longer required for a fresh installation.
 
 ```sh
 sudo apt-get install bash curl ca-certificates iproute2 util-linux passwd
 sudo apt-get install git build-essential pkg-config libcurl4-openssl-dev libssl-dev
-git clone --depth 1 --branch dev https://github.com/amamiyakokoro/KokoroBox-CLI.git
+git clone --depth 1 --branch v1.0.0 https://github.com/amamiyakokoro/KokoroBox-CLI.git
 cd KokoroBox-CLI
 cargo build --release --locked
 sudo env KOKOROBOX_CLI_BIN="$PWD/target/release/kokorobox" bash install.sh
