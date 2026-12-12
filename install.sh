@@ -26,9 +26,15 @@ if [[ $(uname -s) != Linux || $(uname -o) != GNU/Linux || -e /etc/openwrt_releas
     exit 1
 fi
 (( EUID == 0 )) || { echo "$INSTALL_ROOT" >&2; exit 1; }
+package=
+if [[ ${KOKOROBOX_DPKG:-} == 1 ]]; then package=dpkg; fi
+if [[ ${KOKOROBOX_RPM:-} == 1 ]]; then
+    [[ -z $package ]] || { echo "$INSTALL_CHANGED" >&2; exit 1; }
+    package=rpm
+fi
 open_menu=false
 initial_language=
-if [[ $action == install && ! -s "$lang_file" && -z ${KOKOROBOX_UPDATE_FROM:-} ]]; then
+if [[ -z $package && $action == install && ! -s "$lang_file" && -z ${KOKOROBOX_UPDATE_FROM:-} ]]; then
     if [[ -t 0 && -t 1 ]]; then
         initial_language=$(choose_language) || exit 1
         open_menu=true
@@ -55,12 +61,23 @@ flock -n 9 || { echo "$INSTALL_BUSY" >&2; exit 1; }
 # package out of /tmp, which can be mounted noexec on hardened hosts.
 live=$(readlink -f "$dest")
 command_path=/usr/local/bin/kokorobox
-if [[ -e $live/.dpkg-managed && ${KOKOROBOX_DPKG:-} != 1 ]]; then
+# Only a matching package payload may upgrade a package-managed installation.
+# Recheck after acquiring the lock, including for internal core and rollback calls.
+if [[ ( -e $live/.dpkg-managed || -L $live/.dpkg-managed || -e scripts/.dpkg-managed || -L scripts/.dpkg-managed ) && $package != dpkg ]]; then
     echo "$INSTALL_MANAGED" >&2
     exit 1
 fi
+if [[ ( -e $live/.rpm-managed || -L $live/.rpm-managed || -e scripts/.rpm-managed || -L scripts/.rpm-managed ) && $package != rpm ]]; then
+    echo "$INSTALL_RPM_MANAGED" >&2
+    exit 1
+fi
+if [[ -n $package ]]; then
+    [[ $action == install && -z ${KOKOROBOX_UPDATE_FROM:-} &&
+       -f scripts/.$package-managed && ! -L scripts/.$package-managed ]] ||
+        { echo "$INSTALL_CHANGED" >&2; exit 1; }
+fi
 if [[ -n ${KOKOROBOX_UPDATE_FROM:-} ]]; then
-    [[ ! -e "$live/.dpkg-managed" && $("$command_path" --version) == "kokorobox $KOKOROBOX_UPDATE_FROM" ]] ||
+    [[ $("$command_path" --version) == "kokorobox $KOKOROBOX_UPDATE_FROM" ]] ||
         { echo "$INSTALL_CHANGED" >&2; exit 1; }
 fi
 if [[ $action == rollback ]]; then
@@ -302,7 +319,7 @@ if [[ -f "$dest/menus/bot_tg.sh" ]]; then
         sed -i -E '/^(TG_(TOKEN|CHATID|menupush)|chat_ID|bot_tg_service|device_name|task_push|push_(TG|Deer(_url)?|bark|Po(_key)?|PP|SynoChat|Gotify|Chat(URL|TOKEN|USERID))|vms_(host|port|service|uuid|ws_path)|sss_(cipher|port|pwd|service))=/d' "$cfg"
     done
 fi
-if [[ $action != rollback && ${KOKOROBOX_DPKG:-} != 1 ]]; then
+if [[ $action != rollback && -z $package ]]; then
     if [[ -f $live/version && -x $command_path && -f $live/mihomo &&
           $(cat "$live/version") =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]] &&
           { ! cmp -s "$live/version" version || ! cmp -s "$live/mihomo" "$stage"; }; then
@@ -408,7 +425,7 @@ install_completion() (
         mv -fT "$tmp" "$path" &&
         mv -fT "$transaction/$shell" "$original"
 )
-if [[ ${KOKOROBOX_DPKG:-} != 1 ]]; then
+if [[ -z $package ]]; then
     install_completion bash /usr/local/share/bash-completion/completions/kokorobox || :
     install_completion zsh /usr/local/share/zsh/site-functions/_kokorobox || :
     install_completion fish /usr/local/share/fish/vendor_completions.d/kokorobox.fish || :

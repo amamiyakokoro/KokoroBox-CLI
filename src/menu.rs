@@ -262,10 +262,12 @@ pub fn run() -> io::Result<i32> {
 }
 
 pub fn uninstall(l: &Locale) -> io::Result<i32> {
-    if Path::new(ROOT).join(".dpkg-managed").try_exists()? {
-        return Err(io::Error::other(
-            "Use apt remove kokorobox-cli to uninstall this package.",
-        ));
+    use crate::update::PackageManager;
+    if let Some(package) = PackageManager::detect(Path::new(ROOT))? {
+        return Err(io::Error::other(match package {
+            PackageManager::Dpkg => "Use apt remove kokorobox-cli to uninstall this package.",
+            PackageManager::Rpm => "Use dnf remove kokorobox-cli or zypper remove kokorobox-cli to uninstall this package.",
+        }));
     }
     if read(l.tr("Uninstall KokoroBox-CLI and delete its subscriptions? [y/N] "))?.as_deref()
         != Some("y")

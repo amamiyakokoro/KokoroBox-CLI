@@ -70,11 +70,24 @@ if kokorobox update rollback --yes; then exit 1; fi
 metadata "$next"
 kokorobox update check --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["cli"]["update_available"]'
 if kokorobox update </dev/null; then exit 1; fi
-touch "$root/.dpkg-managed"
-if kokorobox update --yes; then exit 1; fi
-if KOKOROBOX_CLI_BIN="$work/installed" KOKOROBOX_MIHOMO_ARCHIVE="$work/$core" bash install.sh </dev/null >"$work/dpkg" 2>&1; then exit 1; fi
-grep -q dpkg "$work/dpkg"
-rm "$root/.dpkg-managed"
+# Package ownership allows checks but blocks every standalone mutation.
+for manager in dpkg rpm; do
+    touch "$root/.$manager-managed"
+    kokorobox update check --json | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["managed"] and not data["rollback_available"]'
+    for action in 'update --yes' 'update core --yes' 'update rollback --yes' uninstall; do
+        read -r -a args <<<"$action"
+        if kokorobox "${args[@]}" </dev/null >"$work/blocked" 2>&1; then exit 1; fi
+        if [[ $manager == rpm ]]; then grep -Fq zypper "$work/blocked"; fi
+    done
+    other=KOKOROBOX_RPM
+    if [[ $manager == rpm ]]; then other=KOKOROBOX_DPKG; fi
+    for flag in "$other=1" "$other=0"; do
+        if env "$flag" KOKOROBOX_CLI_BIN="$work/installed" KOKOROBOX_MIHOMO_ARCHIVE="$work/$core" \
+            bash install.sh </dev/null >"$work/blocked" 2>&1; then exit 1; fi
+        grep -iq "$manager" "$work/blocked"
+    done
+    rm "$root/.$manager-managed"
+done
 
 # Reject a corrupt CLI archive and a corrupted pinned core before touching the service.
 printf '%s\n' 'rules:' '  - MATCH,DIRECT' >"$root/yamls/config.yaml"

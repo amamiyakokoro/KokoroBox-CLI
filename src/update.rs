@@ -14,11 +14,40 @@ const REPO: &str = "amamiyakokoro/KokoroBox-CLI";
 const INVALID: &str = "Invalid KokoroBox release metadata.";
 const CORRUPT: &str = "Package verification failed. No changes made.";
 const NETWORK: &str = "Could not download the update. Check your network and try again.";
-const MANAGED: &str =
-    "This installation is managed by dpkg. Update it through your package manager.";
 const NO_BACKUP: &str = "No previous version is available.";
 const UNAVAILABLE: &str = "Automatic updates support Linux AMD64 and ARM64.";
 const CANCELLED: &str = "Update cancelled.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PackageManager {
+    Dpkg,
+    Rpm,
+}
+
+impl PackageManager {
+    pub(crate) fn detect(root: &Path) -> io::Result<Option<Self>> {
+        for (marker, package) in [(".dpkg-managed", Self::Dpkg), (".rpm-managed", Self::Rpm)] {
+            // Preserve package ownership even if a marker is a dangling symlink.
+            match fs::symlink_metadata(root.join(marker)) {
+                Ok(_) => return Ok(Some(package)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
+    fn guidance(self) -> &'static str {
+        match self {
+            Self::Dpkg => {
+                "This installation is managed by dpkg. Update it through your package manager."
+            }
+            Self::Rpm => {
+                "This installation is managed by RPM. Use dnf or zypper to update kokorobox-cli."
+            }
+        }
+    }
+}
 
 pub fn command(l: &Locale) -> Command {
     let yes = || {
@@ -327,6 +356,7 @@ fn install(mut command: Process) -> io::Result<i32> {
     let status = command
         .env("KOKOROBOX_UPDATE_FROM", VERSION)
         .env_remove("KOKOROBOX_DPKG")
+        .env_remove("KOKOROBOX_RPM")
         .env_remove("BASH_ENV")
         .env_remove("ENV")
         .env_remove("TAR_OPTIONS")
@@ -338,9 +368,9 @@ fn install(mut command: Process) -> io::Result<i32> {
 pub fn run(l: &Locale, m: &ArgMatches) -> io::Result<i32> {
     let (op, args) = m.subcommand().unwrap_or(("update", m));
     let root = Path::new(ROOT);
-    let managed = root.join(".dpkg-managed").try_exists()?;
-    if managed && op != "check" {
-        return Err(io::Error::other(MANAGED));
+    let manager = PackageManager::detect(root)?;
+    if let Some(package) = manager.filter(|_| op != "check") {
+        return Err(io::Error::other(package.guidance()));
     }
     let mut local = Process::new("bash");
     local.arg(root.join("install.sh"));
@@ -405,11 +435,11 @@ pub fn run(l: &Locale, m: &ArgMatches) -> io::Result<i32> {
         )?,
     };
     let core_newer = tag(&pin.version)? > tag(&core)?;
-    let backup = root.join(".rollback/SHA256SUMS").is_file();
+    let backup = manager.is_none() && root.join(".rollback/SHA256SUMS").is_file();
     if op == "check" && args.get_flag("json") {
         println!(
             "{}",
-            json!({"arch":arch,"managed":managed,"rollback_available":backup,
+            json!({"arch":arch,"managed":manager.is_some(),"rollback_available":backup,
             "cli":{"installed":format!("v{VERSION}"),"latest":release.tag,"update_available":newer},
             "core":{"installed":core,"approved":pin.version,"update_available":core_newer}})
         );
@@ -425,8 +455,8 @@ pub fn run(l: &Locale, m: &ArgMatches) -> io::Result<i32> {
         l.tr("Approved core"),
         pin.version
     );
-    if managed {
-        println!("{}", l.tr(MANAGED));
+    if let Some(package) = manager {
+        println!("{}", l.tr(package.guidance()));
     }
     if op == "check" {
         return Ok(0);
@@ -459,6 +489,21 @@ pub fn run(l: &Locale, m: &ArgMatches) -> io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_markers_also_guard_broken_links() {
+        let root = tempfile::tempdir().unwrap();
+        let detect = || PackageManager::detect(root.path()).unwrap();
+        assert_eq!(detect(), None);
+        let rpm = root.path().join(".rpm-managed");
+        std::os::unix::fs::symlink("missing", &rpm).unwrap();
+        assert_eq!(detect(), Some(PackageManager::Rpm));
+        fs::remove_file(&rpm).unwrap();
+        fs::write(rpm, "kokorobox-cli").unwrap();
+        assert_eq!(detect(), Some(PackageManager::Rpm));
+        fs::write(root.path().join(".dpkg-managed"), "kokorobox-cli").unwrap();
+        assert!(detect().is_some());
+    }
 
     #[test]
     fn stable_numeric_tags_only() {

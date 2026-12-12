@@ -396,5 +396,7 @@
   "Save cloud rules? [y/N] ": "保存云端规则？[y/N] ",
   "Cloud rules saved.": "云端规则已保存。",
   "Draft discarded. Review the latest rules and edit again.": "未保存草稿。请查看最新规则并重新编辑。",
-  "Sync the active account subscription now? [y/N] ": "立即同步当前账号订阅？[y/N] "
+  "Sync the active account subscription now? [y/N] ": "立即同步当前账号订阅？[y/N] ",
+  "This installation is managed by RPM. Use dnf or zypper to update kokorobox-cli.": "当前安装由 RPM 管理，请使用 dnf 或 zypper更新 kokorobox-cli。",
+  "Use dnf remove kokorobox-cli or zypper remove kokorobox-cli to uninstall this package.": "请使用 dnf remove kokorobox-cli 或 zypper remove kokorobox-cli 卸载此软件包。"
 }
