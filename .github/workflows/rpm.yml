@@ -9,12 +9,28 @@ on:
       - 'packaging/rpm/**'
       - 'tools/package-rpm.sh'
       - 'tests/test_rpm.sh'
+      - 'tests/fixtures/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - 'install.sh'
+      - 'tools/package.sh'
+      - 'scripts/**'
+      - 'bin/**'
+      - 'version'
   pull_request:
     paths:
       - '.github/workflows/rpm.yml'
       - 'packaging/rpm/**'
       - 'tools/package-rpm.sh'
       - 'tests/test_rpm.sh'
+      - 'tests/fixtures/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - 'install.sh'
+      - 'tools/package.sh'
+      - 'scripts/**'
+      - 'bin/**'
+      - 'version'
 
 permissions:
   contents: read

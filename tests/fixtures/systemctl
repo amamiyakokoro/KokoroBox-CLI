@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+cd "$dir"
+if [ -f "fail-$1" ]; then rm "fail-$1"; exit 1; fi
+case "$1" in
+show)
+    if [ ! -e "$2" ]; then
+        printf 'LoadState=not-found\nActiveState=inactive\n'
+        exit 4
+    fi
+    echo LoadState=loaded
+    echo "FragmentPath=$dir/$2"
+    if [ -f active ]; then echo ActiveState=active; else echo ActiveState=inactive; fi
+    if [ -f enabled ]; then echo UnitFileState=enabled; else echo UnitFileState=disabled; fi
+    ;;
+daemon-reload) ;;
+enable) touch enabled ;;
+disable) rm -f enabled; if [ "$2" = --now ]; then rm -f active; fi ;;
+start) touch active ;;
+stop) rm -f active ;;
+*) exit 2 ;;
+esac

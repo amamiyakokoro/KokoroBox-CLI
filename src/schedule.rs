@@ -505,7 +505,7 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::symlink;
 
     const OTHERS: &str = "SHELL=/bin/bash\n@daily /bin/echo hello\n0 * * * * /bin/other # kokorobox-sync\n# 0 * * * * /usr/local/bin/kokorobox sync # kokorobox-sync\n";
     const STAMP: u64 = 1_750_000_000;
@@ -647,16 +647,22 @@ mod tests {
         }
     }
 
+    // Executing a freshly written script can race with other tests spawning
+    // processes on Linux (ETXTBSY). Keep scripts immutable and state local.
+    fn link_fixture(name: &str, dest: &Path) {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        symlink(fixtures.join(name), dest).unwrap();
+    }
+
     #[test]
     fn missing_cron_empty_crontab_and_permission_denied_are_distinct() {
         let temp = tempfile::tempdir().unwrap();
         let bin = temp.path().join("fake-crontab");
         let path = bin.to_str().unwrap();
         assert_eq!(read_cron(path).unwrap(), None);
-        fs::write(&bin, "#!/bin/sh\necho 'no crontab for root' >&2\nexit 1\n").unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        link_fixture("crontab", &bin);
         assert_eq!(read_cron(path).unwrap(), Some(String::new()));
-        fs::write(&bin, "#!/bin/sh\necho denied >&2\nexit 1\n").unwrap();
+        fs::write(temp.path().join("denied"), "").unwrap();
         assert!(read_cron(path).is_err());
         assert!(write_cron(path, "", &[Job::Follow.line()]).is_err());
         write_cron(path, OTHERS, &replace(OTHERS, None)).unwrap();
@@ -705,54 +711,8 @@ mod tests {
         let root = dir.path();
         let systemctl = root.join("systemctl");
         let cron = root.join("crontab");
-        fs::write(
-            &systemctl,
-            r#"#!/bin/sh
-set -eu
-dir=$(dirname "$0")
-cd "$dir"
-if [ -f "fail-$1" ]; then rm "fail-$1"; exit 1; fi
-case "$1" in
-show)
-    if [ ! -e "$2" ]; then
-        printf 'LoadState=not-found\nActiveState=inactive\n'
-        exit 4
-    fi
-    echo LoadState=loaded
-    echo "FragmentPath=$dir/$2"
-    if [ -f active ]; then echo ActiveState=active; else echo ActiveState=inactive; fi
-    if [ -f enabled ]; then echo UnitFileState=enabled; else echo UnitFileState=disabled; fi
-    ;;
-daemon-reload) ;;
-enable) touch enabled ;;
-disable) rm -f enabled; if [ "$2" = --now ]; then rm -f active; fi ;;
-start) touch active ;;
-stop) rm -f active ;;
-*) exit 2 ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::write(
-            &cron,
-            r#"#!/bin/sh
-set -eu
-cd "$(dirname "$0")"
-case "$1" in
--l) cat jobs ;;
--)
-    if [ -e fail-write ]; then rm fail-write; exit 1; fi
-    cat > jobs
-    if [ -e fail-after-write ]; then rm fail-after-write; exit 1; fi
-    ;;
-*) exit 2 ;;
-esac
-"#,
-        )
-        .unwrap();
-        for name in [&systemctl, &cron] {
-            fs::set_permissions(name, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        link_fixture("systemctl", &systemctl);
+        link_fixture("crontab", &cron);
         let bin = cron.to_str().unwrap();
         let timer = Timer {
             dir: root,
