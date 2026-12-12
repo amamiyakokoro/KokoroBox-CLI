@@ -73,15 +73,6 @@ fn check(command: &mut Command) -> io::Result<()> {
     }
 }
 
-fn prepare(l: &Locale) -> io::Result<()> {
-    check(
-        Command::new("python3")
-            .current_dir(ROOT)
-            .env("KOKOROBOX_UI_LANG", l.code)
-            .args(["runtime.py", "prepare"]),
-    )
-}
-
 fn run_core() -> io::Result<()> {
     let pid = process::id();
     let birth =
@@ -215,7 +206,7 @@ impl Manager {
         }
     }
 
-    fn start(self, l: &Locale) -> io::Result<()> {
+    fn start(self) -> io::Result<()> {
         if status::running() {
             return Ok(());
         }
@@ -225,7 +216,7 @@ impl Manager {
             Self::Direct => {
                 // Recover routes left by an abruptly terminated supervisor before preparing a new TUN.
                 routes::run("stop")?;
-                prepare(l)?;
+                crate::runtime::prepare()?;
                 let log = log_file()?;
                 let mut cmd = Command::new(env::current_exe()?);
                 cmd.args(["--service", "supervise"])
@@ -289,9 +280,9 @@ impl Manager {
         }
     }
 
-    fn restart(self, l: &Locale) -> io::Result<()> {
+    fn restart(self) -> io::Result<()> {
         self.stop()?;
-        self.start(l)
+        self.start()
     }
 
     fn set_transparent(self, enabled: bool, l: &Locale) -> io::Result<()> {
@@ -322,9 +313,9 @@ impl Manager {
         *mode = Value::Bool(enabled);
         let live = status::running();
         atomic_write(&path, &serde_json::to_vec(&config)?)?;
-        if live && self.restart(l).is_err() {
+        if live && self.restart().is_err() {
             atomic_write(&path, &old)?;
-            self.restart(l)?;
+            self.restart()?;
             return Err(io::Error::other(
                 l.tr("Could not change proxy mode. Previous settings restored.")
                     .to_owned(),
@@ -503,7 +494,7 @@ fn signal_result(success: bool) -> io::Result<()> {
 pub(crate) fn dispatch(args: &[&str], l: &Locale) -> io::Result<i32> {
     if let ["--service", hook] = args {
         match *hook {
-            "prepare" => prepare(l)?,
+            "prepare" => crate::runtime::prepare()?,
             "run-core" => run_core()?,
             "openrc-core" => openrc_core()?,
             "supervise" => supervise()?,
@@ -513,9 +504,9 @@ pub(crate) fn dispatch(args: &[&str], l: &Locale) -> io::Result<i32> {
         let _lock = service_lock()?;
         let manager = Manager::detect();
         match args {
-            ["start"] => manager.start(l)?,
+            ["start"] => manager.start()?,
             ["stop"] => manager.stop()?,
-            ["restart"] => manager.restart(l)?,
+            ["restart"] => manager.restart()?,
             ["transparent", "on"] => manager.set_transparent(true, l)?,
             ["transparent", "off"] => manager.set_transparent(false, l)?,
             _ => return Ok(2),

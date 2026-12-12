@@ -26,6 +26,11 @@ for choice in 2 1 3; do
     if grep -Eq 'https?://|Telegram Channel|TG频道|TG頻道' "$work/plain"; then exit 1; fi
     [[ $(cat "$root/configs/i18n.cfg") == "$lang" ]]
     kokorobox --help | grep -Fq "$help"
+    kokorobox completion bash | bash -n
+    kokorobox completion zsh >"$work/completion.zsh"
+    kokorobox completion fish >"$work/completion.fish"
+    if command -v zsh >/dev/null; then zsh -n "$work/completion.zsh"; fi
+    if command -v fish >/dev/null; then fish -n "$work/completion.fish"; fi
     printf '%s\n' 3 0 6 9 0 r 7 0 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
     case "$lang" in
         chs) logs=本地日志; doctor=本机诊断; proxy=代理节点与模式; traffic=实时流量; stopped=已停止 ;;

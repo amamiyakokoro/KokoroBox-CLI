@@ -6,7 +6,7 @@ linux_core_arch() {
         armv7*) echo armv7 ;;
         armv5*|armv6*) echo armv5 ;;
         mips*)
-            if [ "$(python3 -c 'import sys; print(sys.byteorder)')" = little ]; then
+            if [ "$(printf '\001\000' | od -An -tu2)" -eq 1 ]; then
                 echo mipsle-softfloat
             else
                 echo mips-softfloat

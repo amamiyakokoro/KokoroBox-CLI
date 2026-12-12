@@ -2,13 +2,18 @@
 mod api;
 mod auth;
 mod cli;
+mod config;
 mod controller;
 mod custom;
+mod menu;
 mod metadata;
 mod preferences;
 mod proxy;
 mod routes;
 mod rules;
+mod runtime;
+mod schedule;
+mod selection;
 mod service;
 mod status;
 mod subscription;
@@ -71,6 +76,21 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
         println!("kokorobox {VERSION}");
         return Ok(0);
     }
+    if let Some(m) = args.subcommand_matches("completion") {
+        use clap_complete::Shell;
+        let shell = match m.get_one::<String>("shell").unwrap().as_str() {
+            "bash" => Shell::Bash,
+            "fish" => Shell::Fish,
+            _ => Shell::Zsh,
+        };
+        clap_complete::generate(
+            shell,
+            &mut cli::commands(l, false),
+            "kokorobox",
+            &mut io::stdout(),
+        );
+        return Ok(0);
+    }
     if unsafe { libc::geteuid() } != 0 {
         eprintln!("{}", l.tr("Run with sudo to manage KokoroBox-CLI."));
         return Ok(1);
@@ -81,6 +101,10 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
         .mode(0o700)
         .create(RUN)?;
 
+    if args.get_flag("init") {
+        config::init()?;
+        return Ok(0);
+    }
     if let Some(hook) = args.get_one::<String>("service") {
         return service::dispatch(&["--service", hook], l);
     }
@@ -97,13 +121,10 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
 
     let mut cmd = match args.subcommand() {
         None | Some(("uninstall", _)) => {
-            let mut c = Command::new("./menu.sh");
             if args.get_flag("remove") || args.subcommand_name() == Some("uninstall") {
-                c.arg("uninstall");
-            } else if args.get_flag("menu") {
-                c.arg("-l");
+                return menu::uninstall(l);
             }
-            c
+            return menu::run();
         }
         Some((
             op @ ("login" | "whoami" | "logout" | "select" | "subscribe" | "sync" | "subscription"),
@@ -131,28 +152,18 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
             return service::dispatch(&["transparent", m.subcommand_name().unwrap()], l)
         }
         Some(("auto-sync", m)) => {
-            let mut c = Command::new("python3");
-            c.args(["schedule.py", m.subcommand_name().unwrap_or("show")]);
-            match m.subcommand() {
-                Some(("on", on)) => {
-                    if let Some(hours) = on.get_one::<u16>("hours") {
-                        c.arg("--hours").arg(hours.to_string());
-                    } else if on.get_flag("follow") {
-                        c.arg("--follow");
-                    }
-                }
-                Some(("show", show)) if show.get_flag("json") => {
-                    c.arg("--json");
-                }
-                _ => {}
-            }
-            c
+            let (op, sub) = m.subcommand().unwrap_or(("show", m));
+            let (hours, follow) = if matches!(op, "on" | "run") {
+                (sub.get_one::<u16>("hours").copied(), sub.get_flag("follow"))
+            } else {
+                (None, false)
+            };
+            let json = m
+                .subcommand_matches("show")
+                .is_some_and(|a| a.get_flag("json"));
+            return schedule::run(l, op, hours, follow, json);
         }
-        Some(("test", _)) => {
-            let mut c = Command::new("python3");
-            c.args(["runtime.py", "probe"]);
-            c
-        }
+        Some(("test", _)) => return config::probe(l),
         Some(("rules", m)) => {
             let (op, args) = m.subcommand().unwrap();
             if op == "custom" {
@@ -222,10 +233,7 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
         Some(("doctor", m)) => return status::doctor(l, m.get_flag("json")),
         _ => unreachable!("clap validated the command"),
     };
-    Err(cmd
-        .current_dir(ROOT)
-        .env("KOKOROBOX_UI_LANG", l.code)
-        .exec())
+    Err(cmd.current_dir(ROOT).exec())
 }
 
 fn main() {

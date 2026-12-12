@@ -24,6 +24,7 @@ fn help_and_version_are_available_without_installation() {
         "traffic",
         "rules",
         "connections",
+        "completion",
     ] {
         assert!(help.contains(name));
     }
@@ -51,6 +52,7 @@ fn help_and_version_are_available_without_installation() {
 fn usage_errors_go_to_stderr_before_any_privileged_work() {
     for command in [
         "unknown",
+        "completion sh",
         "subscription set --json",
         "subscription set --mode invalid",
         "subscription set --profile-update-hours 0",
@@ -74,5 +76,27 @@ fn usage_errors_go_to_stderr_before_any_privileged_work() {
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("private-value"));
+    }
+}
+
+#[test]
+fn completions_work_before_installation() {
+    for shell in ["bash", "zsh", "fish"] {
+        let result = invoke(&format!("completion {shell}"));
+        assert!(result.status.success());
+        let body = String::from_utf8(result.stdout).unwrap();
+        for private in [
+            "--service",
+            "--host-route",
+            "--init",
+            "migrate",
+            "--summary",
+            "--core-running",
+        ] {
+            assert!(!body.contains(private), "{shell} offered an internal hook");
+        }
+        assert!(
+            body.contains("kokorobox") && body.contains("subscription") && body.contains("proxy")
+        );
     }
 }

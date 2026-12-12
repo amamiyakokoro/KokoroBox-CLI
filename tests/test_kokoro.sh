@@ -27,10 +27,12 @@ url='https://amamiyakoko.ro/api/config?uuid=synthetic-fixture&client=meta'
 root=/etc/KokoroBox
 ctl() {
     python3 - "$1" <<'PYCTRL'
-import sys
-sys.path.insert(0, "/etc/KokoroBox")
-import runtime
-sys.stdout.buffer.write(runtime.controller(sys.argv[1]))
+import json,sys,urllib.request
+local=json.load(open("/etc/KokoroBox/configs/client.json"))
+url="http://127.0.0.1:%d%s" % (local["controller"],sys.argv[1])
+req=urllib.request.Request(url,headers={"Authorization":"Bearer "+local["secret"]})
+with urllib.request.urlopen(req,timeout=3) as response:
+    sys.stdout.buffer.write(response.read())
 PYCTRL
 }
 # Settings left by the upstream importer must never be used by unattended jobs.

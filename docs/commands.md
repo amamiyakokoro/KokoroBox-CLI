@@ -1,0 +1,84 @@
+# KokoroBox-CLI 1.0 command guide
+
+Use `kokorobox help COMMAND` for local help in the selected language. All examples assume the default installation and a signed-in Kokoro account. Run `sudo kokorobox` for the interactive menu.
+
+## Subscriptions and health
+
+```sh
+sudo kokorobox subscription options
+sudo kokorobox subscription set --protocol anytls --rule-source mirror
+sudo kokorobox subscription show --json
+sudo kokorobox auto-sync on --follow
+sudo kokorobox status --json
+sudo kokorobox doctor
+```
+
+Run `kokorobox subscription set --help` for all nine settings. This command activates your account subscription and syncs it. It preserves other choices, resetting an incompatible ISP or connection mode when its parent changes. Use `--isp default` to clear an ISP. Import Kokoro links through the `subscribe` prompt or stdin.
+
+With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily (1–720 hours supported), or `--follow` to honor the latest subscription interval. Cron checks at the top of each hour. Follow mode pauses when the subscription supplies no interval. Use `auto-sync off` to disable sync.
+
+`status` reports the last known quota, expiry and sync result. `doctor` checks local health, including the controller, listener, rule providers and TUN. Run `test` separately to check external connectivity.
+
+## Live controls
+
+```sh
+sudo kokorobox proxy list
+sudo kokorobox proxy select             # Interactive group and node selection
+sudo kokorobox proxy delay --group "Proxy"
+sudo kokorobox proxy list "Proxy" --sort delay
+sudo kokorobox proxy select "Proxy" "Tokyo 01"
+sudo kokorobox proxy show
+sudo kokorobox mode rule
+sudo kokorobox traffic --once --json
+sudo kokorobox logs -n 100 -f
+sudo kokorobox autostart show
+```
+
+Use names from your subscription. In rule mode, status shows the group named Proxy or the first available manual group. Use connections to inspect the route for a specific connection. Only manual groups support selection. `proxy delay` tests the selected nodes against `https://www.gstatic.com/generate_204`. Pass a node name or `--group NAME` to narrow the test. Listing groups reads cached delays.
+
+`mode rule|global|direct` sets Mihomo routing independently of the subscription's connection mode. Mode and node choices survive syncs and restarts while the selections remain available. `traffic` streams bytes per second until Ctrl+C. `autostart on|off` controls boot startup on systemd or OpenRC.
+
+## Rules
+
+`sudo kokorobox rules list` shows the active rules in order. Inspect sets with `rules providers`, update HTTP sets with `rules refresh [NAME]`, and see which rules current connections matched with `connections`.
+
+Use `rules custom options` and `rules custom list` for your account's default cloud rules. The examples below are alternatives. Replace 7 with the revision you reviewed and use one-based rule numbers.
+
+```sh
+sudo kokorobox rules custom add DOMAIN example.org --target DIRECT --revision 7
+sudo kokorobox rules custom edit 1 DOMAIN example.org --target REJECT --revision 7
+sudo kokorobox rules custom remove 1 --revision 7
+```
+
+If the revision has changed, review the latest list before editing again. Run `sudo kokorobox sync` after saving to apply the changes to your account subscription.
+
+## Automation
+
+Use `--json` with `rules`, `connections`, `proxy` subcommands, `mode`, `traffic` (one object per sample), `autostart show`, `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Quota, service and sync timestamps use Unix seconds. Provider update times use the timestamp strings supplied by Mihomo. A successful sync can still report `expired` or `exhausted`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Local or operation failure, or a failed health check |
+| 2 | Invalid arguments or selection |
+| 3 | Service stopped (`status`) |
+| 4 | Sign-in required or session expired |
+| 5 | Kokoro transport, HTTP or rule revision error |
+
+## Shell completion
+
+Run one of these commands in your current shell. It needs no root privileges.
+
+| Shell | Command |
+|---|---|
+| Bash | `source <(kokorobox completion bash)` |
+| Zsh | `autoload -Uz compinit && compinit && source <(kokorobox completion zsh)` |
+| Fish | `kokorobox completion fish \| source` |
+
+## Install and upgrade
+
+The installer verifies Mihomo before stopping an existing service. It preserves your language, credentials, profile, routing mode and scheduled sync. If the replacement fails, it attempts to restore the previous installation and running state. Keep any recovery files listed by the installer if automatic recovery fails.
+
+Version 1.0 uses Rust for the CLI and Bash for setup. An older installation that still relies on Python to stop its own service needs its original runtime during that upgrade. For offline installation, supply `KOKOROBOX_MIHOMO_ARCHIVE=/path/to/mihomo.gz` alongside `KOKOROBOX_CLI_BIN`. Use the [pinned checksums](../bin/mihomo.sha256) from the version being installed.
+
+To package a native build, run `bash tools/package.sh` after `cargo build --release --locked`. A matching version tag runs the AMD64 and ARM64 test jobs before publishing the tested archives and a combined `SHA256SUMS` file.

@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import subprocess
+import time
+import os
 from select import select
 
 
@@ -61,10 +63,16 @@ with Path("/run/kokorobox/core.log").open("ab", buffering=0) as log:
     log.write(b"kokorobox-before-follow\n")
     with subprocess.Popen(["kokorobox", "logs", "-n", "1", "-f"], stdout=subprocess.PIPE) as logs:
         try:
-            assert select([logs.stdout], [], [], 5)[0] and logs.stdout.readline()
+            assert select([logs.stdout], [], [], 5)[0] and os.read(logs.stdout.fileno(), 4096)
             log.write(b"kokorobox-follow-test\n")
-            assert select([logs.stdout], [], [], 5)[0]
-            assert b"kokorobox-follow-test" in logs.stdout.readline()
+            deadline = time.monotonic() + 5
+            output = b""
+            while b"kokorobox-follow-test" not in output:
+                timeout = max(0, deadline - time.monotonic())
+                assert timeout and select([logs.stdout], [], [], timeout)[0]
+                chunk = os.read(logs.stdout.fileno(), 4096)
+                assert chunk
+                output = (output + chunk)[-8192:]
         finally:
             logs.terminate()
 assert Path("/run/kokorobox/core.pid").read_bytes() == pid

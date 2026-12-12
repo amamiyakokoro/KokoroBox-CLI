@@ -34,12 +34,3 @@ save_language() {
     rm -f "$temp"
     return 1
 }
-
-load_lang() {
-    local saved=
-    if ! IFS= read -r saved 2>/dev/null < "$CRASHDIR/configs/i18n.cfg" && [ -z "$saved" ]; then
-        saved=${KOKOROBOX_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}
-    fi
-    i18n=$(language_code "$saved")
-    . "$CRASHDIR/lang/$i18n/$1.lang" || return 1
-}

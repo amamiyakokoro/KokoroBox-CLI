@@ -30,30 +30,96 @@ if [[ ! -s "$lang_file" ]]; then
         . "scripts/lang/$initial_language/install.lang"
     fi
 fi
-required=(python3 ip getent groupadd gzip sha256sum)
+required=(ip getent groupadd gzip sha256sum flock)
 if [[ -z $archive_source ]]; then required+=(curl); fi
 for tool in "${required[@]}"; do
     command -v "$tool" >/dev/null || { echo "$INSTALL_MISSING: $tool" >&2; exit 1; }
 done
-python3 -c "import yaml" 2>/dev/null || { echo "$INSTALL_MISSING: python3-yaml" >&2; exit 1; }
 . scripts/libs/check_cpucore.sh
 arch=$(linux_core_arch) || { echo "$INSTALL_ARCH: $(uname -m)" >&2; exit 1; }
-# Validate the native entry point before stopping an installed service.
+umask 077
+install -d -m 700 /run/kokorobox
+exec 9>>/run/kokorobox/install.lock
+flock -n 9 || { echo "$INSTALL_BUSY" >&2; exit 1; }
+
+# Keep both replacements on their destination filesystems. Never execute a
+# package out of /tmp, which can be mounted noexec on hardened hosts.
+live=$(readlink -f "$dest")
+command_path=/usr/local/bin/kokorobox
+resume_service=false
+switched=false
+starting=false
+legacy=false
+unit=
+cli_stage=
+cli_build=
+transaction=$(mktemp -d "$(dirname "$live")/.kokorobox.XXXXXXXX")
+
+cleanup() {
+    rm -rf -- "$transaction" "${cli_stage:-}" "${cli_build:-}"
+    flock -u 9
+    exec 9>&-
+}
+
+rollback() {
+    local rc=$? failed=false
+    trap - EXIT HUP INT TERM
+    set +e
+    if "$starting"; then "$command_path" stop 9>&- 8>&- || failed=true; fi
+    if "$switched" || [[ -d $transaction/old ]]; then
+        # Rename the failed installation out of the way before restoring any
+        # previous data. Never overlay a partially installed tree.
+        if [[ -e $live ]]; then mv -T "$live" "$transaction/failed" || failed=true; fi
+        if [[ -d $transaction/old ]]; then mv -T "$transaction/old" "$live" || failed=true; fi
+        if [[ -e $cli_stage/old || -L $cli_stage/old ]]; then
+            mv -fT "$cli_stage/old" "$command_path" || failed=true
+        else
+            rm -f "$command_path" || failed=true
+        fi
+        if [[ -n $unit ]]; then
+            if [[ -e $transaction/unit || -L $transaction/unit ]]; then
+                mv -fT "$transaction/unit" "$unit" || failed=true
+            else
+                rm -f "$unit" || failed=true
+            fi
+            if [[ -d /run/systemd/system ]]; then systemctl daemon-reload || failed=true; fi
+        fi
+    fi
+    if [[ -f $transaction/restore-cron ]]; then
+        crontab - <"$transaction/restore-cron" || failed=true
+    fi
+    if "$resume_service"; then
+        if "$legacy"; then "$live/start.sh" start 9>&- 8>&- || failed=true
+        else "$command_path" start 9>&- 8>&- || failed=true; fi
+    fi
+    if "$failed"; then
+        echo "$INSTALL_RECOVERY $transaction $cli_stage" >&2
+        rm -rf -- "${cli_build:-}"
+    else
+        if "$switched" && [[ -d $live ]]; then echo "$INSTALL_ROLLBACK" >&2; fi
+        cleanup
+    fi
+    exit "$rc"
+}
+trap rollback EXIT
+trap 'exit 1' HUP INT TERM
+
 cli_build=$(mktemp -d)
-trap 'rm -rf "$cli_build"' EXIT
+mkdir -p -m 755 /usr/local/bin
+cli_stage=$(mktemp -d /usr/local/bin/.kokorobox.XXXXXXXX)
 cli=${KOKOROBOX_CLI_BIN:-}
 if [[ -z $cli ]]; then
     command -v cargo >/dev/null || { echo "$INSTALL_MISSING: cargo (or KOKOROBOX_CLI_BIN)" >&2; exit 1; }
     cargo build --locked --release --target-dir "$cli_build"
     cli="$cli_build/release/kokorobox"
 fi
-[[ $("$cli" --version) == "kokorobox $(cat version)" ]] || exit 1
-umask 077
-install -d -m 700 "$dest" /run/kokorobox
-install -d "$dest"/{configs,yamls,ruleset}
-# The same Mihomo binary validates subscriptions and runs the proxy.
-stage=$(mktemp "$dest/.mihomo.XXXXXXXX")
-trap 'rm -rf "$cli_build"; rm -f "$stage" "${cli_stage:-}"' EXIT
+install -m 755 "$cli" "$cli_stage/new"
+cli="$cli_stage/new"
+if ! actual=$("$cli" --version) || [[ $actual != "kokorobox $(cat version)" ]]; then
+    echo "$INSTALL_VERSION" >&2
+    exit 1
+fi
+stage=$transaction/mihomo
 . bin/version
 asset="mihomo-linux-$arch-$mihomo_version.gz"
 archive="$cli_build/$asset"
@@ -74,9 +140,23 @@ fi
 gzip -dc -- "$archive" >"$stage"
 chmod 755 "$stage"
 "$stage" -v >/dev/null
+# Save the files outside the install tree before stopping a working service.
+if [[ -e $command_path || -L $command_path ]]; then cp -a "$command_path" "$cli_stage/old"; fi
+if [[ -d /run/systemd/system ]]; then
+    unit=/etc/systemd/system/kokorobox.service
+elif command -v openrc-run >/dev/null; then
+    unit=/etc/init.d/kokorobox
+fi
+if [[ -n $unit && ( -e $unit || -L $unit ) ]]; then cp -a "$unit" "$transaction/unit"; fi
+if [[ -d $live/yamls/.kokoro ]]; then
+    # Let any in-flight account update finish before copying the profile.
+    exec 8>>"$live/yamls/.kokoro/lock"
+    flock 8
+fi
+
 # The old firewall teardown knows the combined manual and inbound port rules.
-resume_service=false
 if [[ -f "$dest/start.sh" ]]; then
+    legacy=true
     if [[ -f "$dest/starts/fw_stop.sh" ]]; then
         if grep -Eq '^firewall_area=[23]$' "$dest/configs/KokoroBox.cfg"; then
             if [[ ! -c /dev/net/tun ]] || ! command -v nft >/dev/null || ! nft list tables >/dev/null; then
@@ -85,34 +165,68 @@ if [[ -f "$dest/start.sh" ]]; then
             fi
         fi
         # Migrate schedules before the old stop path removes running jobs.
-        python3 scripts/schedule.py migrate
+        if command -v crontab >/dev/null; then
+            if ! LC_ALL=C crontab -l >"$transaction/cron" 2>"$transaction/cron-error"; then
+                grep -Fxq 'no crontab for root' "$transaction/cron-error" || exit 1
+            fi
+            "$cli" auto-sync migrate
+            mv "$transaction/cron" "$transaction/restore-cron"
+        fi
         if pidof KokoroCore >/dev/null; then
-            "$dest/start.sh" stop
             resume_service=true
+            "$dest/start.sh" stop
         elif [[ -f /run/kokorobox/firewall-active ]]; then
             "$dest/starts/fw_stop.sh" || [[ ! -e /run/kokorobox/firewall-active ]]
         fi
-    elif python3 "$dest/runtime.py" running; then
-        "$dest/start.sh" stop
-        resume_service=true
+    else
+        # Only this pre-Rust service requires its original Python stop path.
+        command -v python3 >/dev/null || { echo "$INSTALL_MISSING: python3" >&2; exit 1; }
+        if python3 "$dest/runtime.py" running; then
+            resume_service=true
+            "$dest/start.sh" stop
+        fi
     fi
     if [[ -f /run/kokorobox/host-route && -x "$dest/starts/host-route.sh" ]]; then
         "$dest/starts/host-route.sh" stop
     fi
 elif [[ -f "$dest/mihomo" && -x /usr/local/bin/kokorobox ]]; then
     if /usr/local/bin/kokorobox --core-running; then
-        /usr/local/bin/kokorobox stop
         resume_service=true
+        /usr/local/bin/kokorobox stop
     fi
     if [[ -f /run/kokorobox/host-route ]]; then
         /usr/local/bin/kokorobox --host-route stop
     fi
 fi
+# Work on a private copy so the original remains usable until the swap.
+dest=$transaction/new
+mkdir "$dest"
+if [[ -d $live ]]; then
+    (
+        shopt -s dotglob nullglob
+        for path in "$live"/*; do
+            # The new package replaces these large files unconditionally.
+            case $path in "$live/mihomo"|"$live/Country.mmdb"|"$live/GeoSite.dat") continue ;; esac
+            cp -a --reflink=auto -- "$path" "$dest/"
+        done
+    )
+    # Preserve lock inodes across the swap, including a pending device login.
+    for lock in yamls/.kokoro/{lock,login.lock}; do
+        if [[ -f $live/$lock && ! $live/$lock -ef $dest/$lock ]]; then
+            ln -f "$live/$lock" "$dest/$lock"
+        fi
+    done
+fi
+install -d -o root -g root -m 700 "$dest" "$dest"/{configs,yamls,ruleset}
+if [[ -f $dest/configs/client.json && ! -L $dest/configs/client.json ]]; then
+    chown root:root "$dest/configs/client.json"
+    chmod 600 "$dest/configs/client.json"
+fi
 if [[ -f "$dest/menus/bot_tg.sh" ]]; then
     # A bot can still be running after a standalone start or a core failure.
     if [[ -f /run/kokorobox/bot_tg.pid ]] && read -r bot_pid </run/kokorobox/bot_tg.pid &&
         [[ $bot_pid =~ ^[1-9][0-9]*$ && -r /proc/$bot_pid/cmdline ]] &&
-        grep -Fzxq -- "$dest/menus/bot_tg.sh" "/proc/$bot_pid/cmdline"; then
+        grep -Fzxq -- "$live/menus/bot_tg.sh" "/proc/$bot_pid/cmdline"; then
         kill -TERM "$bot_pid" || [[ ! -e /proc/$bot_pid ]]
     fi
     rm -f /run/kokorobox/{bot_tg.pid,tgbot.log,jsons/vmess-in.json,jsons/ss-in.json}
@@ -121,11 +235,13 @@ if [[ -f "$dest/menus/bot_tg.sh" ]]; then
         sed -i -E '/^(TG_(TOKEN|CHATID|menupush)|chat_ID|bot_tg_service|device_name|task_push|push_(TG|Deer(_url)?|bark|Po(_key)?|PP|SynoChat|Gotify|Chat(URL|TOKEN|USERID))|vms_(host|port|service|uuid|ws_path)|sss_(cipher|port|pwd|service))=/d' "$cfg"
     done
 fi
-cp -R scripts/. "$dest/"
+cp -R --remove-destination scripts/. "$dest/"
 install -m 644 version LICENSE.txt "$dest/"
 # Retire packaged modules without touching user profiles, custom lists, or JSON files.
 rm -f "$dest/start.sh" "$dest"/starts/{host-route,run-core}.sh
-rm -f "$dest"/{kokoro,kokoro_auth}.py "$dest"/__pycache__/{kokoro,kokoro_auth}.*.pyc
+for module in kokoro kokoro_auth runtime schedule kokoro_i18n kokoro_selection; do
+    rm -f "$dest/$module.py" "$dest/__pycache__/$module".*.pyc
+done
 rm -f "$dest"/libs/{README.md,check_autostart.sh,check_cmd.sh,check_dir_avail.sh,check_target.sh,compare.sh} \
     "$dest"/libs/{core_tools.sh,gen_base64.sh,get_config.sh,get_ecsip.sh,logger.sh,meta_listeners.sh} \
     "$dest"/libs/{sb_endpoints.sh,sb_inbounds.sh,set_config.sh,set_cron.sh,set_proxy.sh,start_wait.sh} \
@@ -144,6 +260,7 @@ rm -f "$dest"/libs/{README.md,check_autostart.sh,check_cmd.sh,check_dir_avail.sh
     "$dest"/task/task.sh \
     "$dest"/ui/pac
 for locale in chs cht en; do
+    rm -f "$dest/lang/$locale/menu.lang" "$dest/lang/$locale/kokoro.json"
     for catalog in 1_start 2_settings 5_task 6_core_config 7_gateway 8_tools 9_upgrade bot_tg check_port common dns fw_filter override providers runtime setboot subconverter task_cmd userguide; do
         rm -f "$dest/lang/$locale/$catalog.lang"
     done
@@ -156,7 +273,7 @@ install -m 644 bin/geodata/mrs_geosite_cn.mrs "$dest/ruleset/cn.mrs"
 if [[ -f "$dest/configs/directories.env" ]]; then
     (
         BINDIR=$(sed -n 's/^BINDIR=//p' "$dest/configs/directories.env" | tail -n 1)
-        if [[ $BINDIR = /* && -d $BINDIR && ! $BINDIR -ef $dest ]]; then
+        if [[ $BINDIR = /* && -d $BINDIR && ! $BINDIR -ef $live ]]; then
             for file in Country.mmdb GeoIP.dat GeoSite.dat geoip.db geosite.db cn_ip.txt cn_ipv6.txt cache.db; do
                 [[ -f "$BINDIR/$file" && ! -L "$BINDIR/$file" ]] || continue
                 install -m 600 "$BINDIR/$file" "$dest/$file"
@@ -175,17 +292,26 @@ if [[ -f "$dest/configs/directories.env" ]]; then
         if [[ -n $BINDIR ]]; then sed -i '/^BINDIR=/d' "$dest/configs/directories.env"; fi
     )
 fi
-mv -f "$stage" "$dest/mihomo"
-install -d /usr/local/bin
-cli_stage=$(mktemp /usr/local/bin/.kokorobox.XXXXXXXX)
-install -m 755 "$cli" "$cli_stage"
-mv -fT "$cli_stage" /usr/local/bin/kokorobox
-bash "$dest/init.sh"
-if [[ -n "$initial_language" && ! -s "$lang_file" ]]; then
-    save_language "$lang_file" "$initial_language"
+mv -fT "$stage" "$dest/mihomo"
+if [[ -n "$initial_language" && ! -s "$dest/configs/i18n.cfg" ]]; then
+    save_language "$dest/configs/i18n.cfg" "$initial_language"
 fi
-if "$resume_service"; then /usr/local/bin/kokorobox start; fi
+if [[ -e $live ]]; then mv -T "$live" "$transaction/old"; fi
+switched=true
+mv -T "$dest" "$live"
+mv -fT "$cli" "$command_path"
+bash "$live/init.sh"
+if "$resume_service"; then
+    starting=true
+    "$command_path" start 9>&- 8>&-
+fi
+# A failed migration leaves the old crontab untouched. No fallible work after
+# this commit point should restore a version that needs the Python scheduler.
+"$command_path" auto-sync upgrade
+trap - EXIT HUP INT TERM
+cleanup
+exec 8>&-
 echo "$INSTALL_DONE"
 if "$open_menu"; then
-    exec /usr/local/bin/kokorobox
+    exec "$command_path"
 fi

@@ -25,9 +25,12 @@ bin/dashboard/.tmp/
 /login.sh
 /tools/login.sh
 /tools/v2b_api.sh
-tools
+/tools/*
+!/tools/package.sh
 /检出dev.bash
 /list.scp
 /.codex
 
 /target/
+/dist/
+__pycache__/

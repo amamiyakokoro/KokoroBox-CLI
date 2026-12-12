@@ -87,7 +87,7 @@ impl Delay {
     }
 }
 
-fn valid(name: &str) -> bool {
+pub(crate) fn valid(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.chars().any(char::is_control)
         && !name.contains("://")

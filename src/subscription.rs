@@ -6,7 +6,6 @@ use std::{
     io::{self, IsTerminal, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::Path,
-    process::Command,
     time::Duration,
 };
 
@@ -28,13 +27,6 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .write_all(bytes)?;
     Ok(())
 }
-fn backend(l: &Locale, script: &str) -> Command {
-    let mut cmd = Command::new("python3");
-    cmd.current_dir(ROOT)
-        .env("KOKOROBOX_UI_LANG", l.code)
-        .arg(script);
-    cmd
-}
 struct Edit {
     owner: String,
     before: Value,
@@ -50,32 +42,13 @@ fn edit(l: &Locale, store: &Path, patch: Option<Value>) -> Result<Option<Edit>> 
         let options = fetch_options()?;
         (owner, before, options)
     };
-    // The terminal stays attached to the editor, while unattended sync is free to run.
-    let temp = tempfile::tempdir_in(store)?;
-    let input = temp.path().join("options");
-    let output = temp.path().join("selection");
-    write_private(
-        &input,
-        &serde_json::to_vec(&json!({"options":options,"saved":before,"patch":patch}))?,
-    )?;
-    let result = backend(l, "kokoro_selection.py")
-        .arg(&input)
-        .arg(&output)
-        .status()?;
-    if !result.success() {
-        return Err(if result.code() == Some(2) {
-            Error::InvalidSelection
-        } else {
-            Error::Reported
-        });
-    }
-    if !output.try_exists()? {
-        return Ok(None);
-    }
-    Ok(Some(Edit {
+    // Wait for the user without holding the subscription lock. update() rechecks
+    // both the owner and the saved selection before publishing a new profile.
+    let after = crate::selection::select(l, &options, &before, patch.as_ref())?;
+    Ok(after.map(|after| Edit {
         owner,
         before,
-        after: metadata::read(&output)?,
+        after,
     }))
 }
 
@@ -278,16 +251,15 @@ fn update(
         write_private(&stage.path().join("url"), link.as_bytes())?;
     }
     // The service backend validates, reloads and publishes together under its service lock.
-    let result = backend(l, "runtime.py")
-        .arg("apply-profile")
-        .arg(stage.path())
-        .status();
-    if fs::read_link(&current)
-        .is_ok_and(|target| Some(target.as_os_str()) == stage.path().file_name())
+    let result = crate::runtime::apply(stage.path());
+    if result.is_ok()
+        || fs::read_link(&current)
+            .is_ok_and(|target| Some(target.as_os_str()) == stage.path().file_name())
     {
         let _ = stage.keep();
     }
-    if !result?.success() {
+    if let Err(e) = result {
+        eprintln!("{}", l.tr(&e.to_string()));
         return Err(Error::Reported);
     }
     Ok((response.headers, true))
@@ -397,14 +369,7 @@ fn options(l: &Locale, json: bool) -> Result<()> {
 
 pub(crate) fn snapshot() -> io::Result<Value> {
     let mut data = metadata::snapshot(Path::new(ROOT))?;
-    data["schedule"] = Command::new("python3")
-        .current_dir(ROOT)
-        .args(["schedule.py", "show", "--json"])
-        .output()
-        .ok()
-        .filter(|r| r.status.success())
-        .and_then(|r| serde_json::from_slice(&r.stdout).ok())
-        .unwrap_or(Value::Null);
+    data["schedule"] = crate::schedule::snapshot().unwrap_or(Value::Null);
     Ok(data)
 }
 

@@ -114,7 +114,7 @@ kokorobox status | grep -Fq 'Local transparent proxy  Active'
 python3 - <<'PYDNS'
 import socket
 import struct
-import runtime
+import json, urllib.request
 
 # A UDP DNS query to a destination with no DNS server can only succeed via TUN.
 question = b"\x05probe\x06kokoro\x04test\0" + struct.pack("!HH", 1, 1)
@@ -124,8 +124,14 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
     s.sendto(query, ("198.51.100.53", 53))
     reply = s.recv(1024)
 assert reply[:2] == query[:2] and socket.inet_aton("198.51.100.31") in reply
-runtime.reload_config(runtime.CONFIG.read_bytes())
+local = json.load(open("configs/client.json"))
+request = urllib.request.Request("http://127.0.0.1:%d/configs?force=true" % local["controller"],
+    data=json.dumps({"payload":open("/run/kokorobox/config.yaml").read()}).encode(), method="PUT",
+    headers={"Authorization":"Bearer "+local["secret"],"Content-Type":"application/json"})
+with urllib.request.urlopen(request, timeout=10) as response:
+    assert response.status == 204
 PYDNS
+kokorobox --host-route refresh
 [[ $(curl --noproxy '*' -fsS --max-time 8 http://198.51.100.17/probe) == captured ]]
 # A reload may recreate the TUN device. It must not replace a route taken over externally.
 ip -4 route replace default dev kbtest table 18992

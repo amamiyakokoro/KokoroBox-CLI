@@ -103,21 +103,29 @@ pub fn patch(args: &ArgMatches) -> Value {
     patch
 }
 
-fn schedule(l: &Locale) -> Command {
-    command(l, "auto-sync", "Manage scheduled subscription sync")
+fn schedule(l: &Locale, internal: bool) -> Command {
+    let scheduled = |name, help| {
+        command(l, name, help)
+            .arg(hours("hours").help(l.tr("Set a local interval in hours").to_owned()))
+            .arg(
+                Arg::new("follow")
+                    .long("follow")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with("hours")
+                    .help(l.tr("Follow the subscription update interval").to_owned()),
+            )
+    };
+    let public = command(l, "auto-sync", "Manage scheduled subscription sync")
         .subcommand(command(l, "show", "Show the local sync schedule").arg(json_flag(l)))
         .subcommand(command(l, "off", "Disable scheduled sync"))
-        .subcommand(
-            command(l, "on", "Enable scheduled sync (hourly by default)")
-                .arg(hours("hours").help(l.tr("Set a local interval in hours").to_owned()))
-                .arg(
-                    Arg::new("follow")
-                        .long("follow")
-                        .action(ArgAction::SetTrue)
-                        .conflicts_with("hours")
-                        .help(l.tr("Follow the subscription update interval").to_owned()),
-                ),
-        )
+        .subcommand(scheduled("on", "Enable scheduled sync (hourly by default)"));
+    if !internal {
+        return public;
+    }
+    public
+        .subcommand(scheduled("run", "").hide(true))
+        .subcommand(command(l, "migrate", "").hide(true))
+        .subcommand(command(l, "upgrade", "").hide(true))
 }
 
 fn proxy_commands(l: &Locale) -> Command {
@@ -168,13 +176,18 @@ fn proxy_commands(l: &Locale) -> Command {
         )
 }
 
-fn build(l: &Locale) -> Command {
+pub(crate) fn build(l: &Locale) -> Command {
+    commands(l, true)
+}
+
+// clap_complete can enumerate hidden hooks, so omit them from its command tree.
+pub(crate) fn commands(l: &Locale, internal: bool) -> Command {
     let select = command(l, "select", "Choose an account subscription interactively");
     let sync = command(l, "sync", "Refresh the active subscription").arg(json_flag(l));
     let import = "Import a Kokoro Mihomo link from a prompt or stdin";
     let version = "Show the CLI version";
     let hidden = |id: &'static str| Arg::new(id).exclusive(true).hide(true);
-    command(l, "kokorobox", "Interactive menu")
+    let public = command(l, "kokorobox", "Interactive menu")
         .version(VERSION)
         .override_usage("kokorobox [COMMAND]")
         .disable_version_flag(true)
@@ -294,14 +307,26 @@ fn build(l: &Locale) -> Command {
                 .subcommand(command(l, "on", "Enable local transparent proxying"))
                 .subcommand(command(l, "off", "Disable local transparent proxying")),
         )
-        .subcommand(schedule(l))
+        .subcommand(schedule(l, internal))
         .subcommand(command(
             l,
             "uninstall",
             "Uninstall KokoroBox and delete its data",
         ))
+        .subcommand(
+            command(l, "completion", "Generate shell completions").arg(
+                Arg::new("shell")
+                    .required(true)
+                    .value_parser(["bash", "zsh", "fish"]),
+            ),
+        )
         .subcommand(command(l, "version", version))
-        .args_conflicts_with_subcommands(true)
+        .args_conflicts_with_subcommands(true);
+    if !internal {
+        return public;
+    }
+    public
+        .arg(hidden("init").long("init").action(ArgAction::SetTrue))
         .arg(hidden("menu").short('l').action(ArgAction::SetTrue))
         .arg(hidden("remove").short('u').action(ArgAction::SetTrue))
         .arg(hidden("summary").long("summary").action(ArgAction::SetTrue))

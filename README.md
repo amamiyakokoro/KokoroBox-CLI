@@ -13,7 +13,7 @@ A GNU/Linux command-line client for Kokoro subscriptions and [Mihomo](https://gi
 ## Features
 
 - Device-code login over SSH
-- Kokoro account subscriptions and external Mihomo links, with manual or scheduled sync
+- Kokoro account subscriptions and Kokoro Mihomo links, with manual or scheduled sync
 - Local HTTP/SOCKS and optional TUN transparent proxy
 
 ## Install v0.3.1
@@ -42,7 +42,7 @@ sudo apt-get install bash python3 python3-yaml curl ca-certificates iproute2 uti
 )
 ```
 
-The installer downloads and verifies Mihomo. For offline installation, add `KOKOROBOX_MIHOMO_ARCHIVE=/absolute/path/to/mihomo.gz` to the `sudo env` command and use the official archive for your architecture in the [checksum list](bin/mihomo.sha256). To upgrade, run the installer from the newer release.
+The installer downloads and verifies Mihomo. For an offline install, supply `KOKOROBOX_MIHOMO_ARCHIVE=/path/to/mihomo.gz` using the checksums inside the downloaded package.
 
 ## Get started
 
@@ -64,76 +64,14 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 | `transparent on` | Enable local transparent proxying with nftables and TUN |
 | `stop`, `restart`, `logs`, `test` | Manage and diagnose the service |
 
-## Commands on the dev branch
+## Build 1.0.0 from source
 
-[Build v0.6.0 from source](#build-from-source) to use these commands.
+The `dev` branch adds live node selection, latency tests, routing modes, cloud rule editing and shell completion. See the [command guide](docs/commands.md) for examples, JSON output and exit codes.
 
-```sh
-sudo kokorobox subscription options
-sudo kokorobox subscription set --protocol anytls --rule-source mirror
-sudo kokorobox subscription show --json
-sudo kokorobox auto-sync on --follow
-sudo kokorobox status --json
-sudo kokorobox doctor
-```
-
-Run `kokorobox subscription set --help` for all nine settings. This command activates your account subscription and syncs it. It preserves other choices, resetting an incompatible ISP or connection mode when its parent changes. Use `--isp default` to clear an ISP. Import external links through the `subscribe` prompt or stdin.
-
-With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily (1–720 hours supported), or `--follow` to honor the latest subscription interval. Cron checks at the top of each hour. Follow mode pauses when the subscription supplies no interval. Use `auto-sync off` to disable sync.
-
-`status` reports the last known quota, expiry and sync result. `doctor` checks local health, including the controller, listener, rule providers and TUN. Run `test` separately to check external connectivity.
-
-### Live controls
+Use Rust/Cargo 1.85 or newer. Python is no longer required for a fresh installation.
 
 ```sh
-sudo kokorobox proxy list
-sudo kokorobox proxy select             # Interactive group and node selection
-sudo kokorobox proxy delay --group "Proxy"
-sudo kokorobox proxy list "Proxy" --sort delay
-sudo kokorobox proxy select "Proxy" "Tokyo 01"
-sudo kokorobox proxy show
-sudo kokorobox mode rule
-sudo kokorobox traffic --once --json
-sudo kokorobox logs -n 100 -f
-sudo kokorobox autostart show
-```
-
-Use names from your subscription. Only manual groups support selection. `proxy delay` tests the selected nodes against `https://www.gstatic.com/generate_204`. Pass a node name or `--group NAME` to narrow the test. Listing groups reads cached delays.
-
-`mode rule|global|direct` sets Mihomo routing independently of the subscription's connection mode. Mode and node choices survive syncs and restarts while the selections remain available. `traffic` streams bytes per second until Ctrl+C. `autostart on|off` controls boot startup on systemd or OpenRC.
-
-### Rules
-
-`sudo kokorobox rules list` shows the active rules in order. Inspect sets with `rules providers`, update HTTP sets with `rules refresh [NAME]`, and see which rules current connections matched with `connections`.
-
-Use `rules custom options` and `rules custom list` for your account's default cloud rules. The examples below are alternatives. Replace 7 with the revision you reviewed and use one-based rule numbers.
-
-```sh
-sudo kokorobox rules custom add DOMAIN example.org --target DIRECT --revision 7
-sudo kokorobox rules custom edit 1 DOMAIN example.org --target REJECT --revision 7
-sudo kokorobox rules custom remove 1 --revision 7
-```
-
-If the revision has changed, review the latest list before editing again. Run `sudo kokorobox sync` after saving to apply the changes to your account subscription.
-
-### Automation
-
-Use `--json` with `rules`, `connections`, `proxy` subcommands, `mode`, `traffic` (one object per sample), `autostart show`, `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Timestamps use Unix seconds. A successful sync can still report `expired` or `exhausted`.
-
-| Exit | Meaning |
-|---|---|
-| 0 | Success |
-| 1 | Local or operation failure, or a failed health check |
-| 2 | Invalid arguments or selection |
-| 3 | Service stopped (`status`) |
-| 4 | Sign-in required or session expired |
-| 5 | Kokoro transport or HTTP error |
-
-## Build from source
-
-Install the runtime dependencies above and Rust/Cargo 1.85 or newer.
-
-```sh
+sudo apt-get install bash curl ca-certificates iproute2 util-linux passwd
 sudo apt-get install git build-essential pkg-config libcurl4-openssl-dev libssl-dev
 git clone --depth 1 --branch dev https://github.com/amamiyakokoro/KokoroBox-CLI.git
 cd KokoroBox-CLI

@@ -1,22 +1,73 @@
 name: GNU/Linux
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
 permissions:
   contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cron iproute2 psmisc python3-yaml nftables pkg-config libcurl4-openssl-dev libssl-dev
-      - run: cargo test --locked && cargo build --release --locked
-      - name: Fetch the pinned Mihomo archive for the installer tests
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check release tag
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(cat version)"
+      - name: Test and package natively on Debian 12
         run: |
-          . scripts/libs/check_cpucore.sh
-          . bin/version
+          mkdir dist
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" -w /src \
+            -e CARGO_TARGET_DIR=/build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            rust:1.85-bookworm bash -ec '
+              cargo test --locked
+              cargo build --release --locked
+              bash tools/package.sh /build/release/kokorobox /dist
+            '
+      - name: Install test dependencies on Ubuntu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cron iproute2 psmisc nftables python3-yaml zsh fish
+      - name: Verify and install the packaged CLI with the pinned Mihomo archive
+        run: |
+          name="KokoroBox-CLI-v$(cat version)-linux-${{ matrix.arch }}"
+          (cd dist && sha256sum --check "$name.tar.gz.sha256")
+          tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP"
+          pkg="$RUNNER_TEMP/$name"
+          . "$pkg/scripts/libs/check_cpucore.sh"
+          . "$pkg/bin/version"
           asset="mihomo-linux-$(linux_core_arch)-$mihomo_version.gz"
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/mihomo.gz" "https://github.com/MetaCubeX/mihomo/releases/download/$mihomo_version/$asset"
-      - run: sudo env KOKOROBOX_CLI_BIN="$PWD/target/release/kokorobox" KOKOROBOX_MIHOMO_ARCHIVE="$RUNNER_TEMP/mihomo.gz" bash tests/test_install_language.sh
-      - run: /usr/bin/python3 -m unittest discover -s tests -p 'test_*.py'
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$asset" \
+            "https://github.com/MetaCubeX/mihomo/releases/download/$mihomo_version/$asset"
+          (cd "$RUNNER_TEMP" && grep -F "  $asset" "$pkg/bin/mihomo.sha256" | sha256sum --check)
+          # The install test runs install.sh relative to its own tests/ directory.
+          install -Dm644 tests/test_install_language.sh "$pkg/tests/test_install_language.sh"
+          sudo env KOKOROBOX_CLI_BIN="$pkg/kokorobox" KOKOROBOX_MIHOMO_ARCHIVE="$RUNNER_TEMP/$asset" \
+            bash "$pkg/tests/test_install_language.sh"
+          cmp "$pkg/kokorobox" /usr/local/bin/kokorobox
       - run: sudo bash tests/test_menu_locales.sh
       - run: sudo bash tests/test_kokoro.sh
-      - run: sudo unshare --mount --propagation private --net bash tests/test_host_route.sh
+      - name: Test transparent proxy in an isolated network namespace
+        if: matrix.arch == 'amd64'
+        run: sudo unshare --mount --propagation private --net bash tests/test_host_route.sh
+      - uses: actions/upload-artifact@v6
+        if: github.ref_type == 'tag' || github.event_name == 'push'
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2

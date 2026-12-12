@@ -24,9 +24,7 @@ fn provider_rows(data: &Value) -> io::Result<Vec<Value>> {
         .as_object()
         .ok_or_else(invalid)?
         .iter()
-        .filter(|(n, _)| {
-            !matches!(n.as_str(), "" | "." | "..") && !text(&Value::String((*n).clone())).is_empty()
-        })
+        .filter(|(n, _)| crate::proxy::valid(n))
         .map(|(n, p)| {
             Ok(json!({"name":n, "behavior":text(&p["behavior"]),
             "type":text(&p["vehicleType"]), "count":p["ruleCount"].as_u64().ok_or_else(invalid)?,
@@ -96,9 +94,18 @@ pub fn run(l: &Locale, op: &str, name: Option<&str>, json: bool) -> io::Result<i
     let rows: Vec<Value> = match op {
         "list" => {
             let data = get("/rules")?;
-            data["rules"].as_array().ok_or_else(invalid)?.iter().map(|r|json!({
-                 "type":text(&r["type"]),"payload":text(&r["payload"]),"target":text(&r["proxy"])
-            })).collect()
+            data["rules"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|r| {
+                    json!({
+                        "type": text(&r["type"]),
+                        "payload": text(&r["payload"]),
+                        "target": text(&r["proxy"])
+                    })
+                })
+                .collect()
         }
         "connections" => connections(&get("/connections")?)?,
         "providers" => provider_rows(&get("/providers/rules")?)?,

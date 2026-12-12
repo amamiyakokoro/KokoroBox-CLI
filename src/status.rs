@@ -239,20 +239,6 @@ fn timestamp(value: &Value, fallback: &str) -> String {
     )
 }
 
-fn schedule_label(schedule: &Value, l: &Locale) -> String {
-    let hours = schedule["interval_hours"].as_u64();
-    let text = match schedule["mode"].as_str() {
-        Some("fixed") => "Every {hours} h",
-        Some("follow") if hours.is_none() => "Paused until a subscription interval is available.",
-        Some("follow") => "Follow subscription (every {hours} h)",
-        Some("legacy") => "Custom cron",
-        Some("off") => "Off",
-        _ => "Unavailable",
-    };
-    l.tr(text)
-        .replace("{hours}", &hours.unwrap_or_default().to_string())
-}
-
 fn write_overview(out: &mut Vec<u8>, l: &Locale, sub: &Value) -> io::Result<()> {
     let unknown = l.tr("Unknown");
     let kind = l.tr(source(sub));
@@ -295,7 +281,7 @@ fn write_overview(out: &mut Vec<u8>, l: &Locale, sub: &Value) -> io::Result<()> 
         }
     }
     let schedule = &sub["schedule"];
-    row("Automatic sync", &schedule_label(schedule, l))?;
+    row("Automatic sync", &crate::schedule::label(schedule, l))?;
     if !schedule["next_sync_at"].is_null() {
         row("Next sync", &timestamp(&schedule["next_sync_at"], unknown))?;
     }
