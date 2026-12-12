@@ -31,7 +31,7 @@ for choice in 2 1 3; do
     kokorobox completion fish >"$work/completion.fish"
     if command -v zsh >/dev/null; then zsh -n "$work/completion.zsh"; fi
     if command -v fish >/dev/null; then fish -n "$work/completion.fish"; fi
-    printf '%s\n' 3 0 4 0 5 7 0 6 0 7 5 0 8 0 9 n 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
+    printf '%s\n' 3 0 4 0 5 8 0 6 0 7 5 0 8 0 9 n 0 | timeout 20 kokorobox -l >"$work/sections" 2>&1
     case "$lang" in
         chs) logs=本地日志; doctor=本机诊断; proxy=代理节点; updates=更新; traffic=实时流量; stopped=已停止 ;;
         cht) logs=本機日誌; doctor=本機診斷; proxy=代理節點; updates=更新; traffic=即時流量; stopped=已停止 ;;

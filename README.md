@@ -71,6 +71,7 @@ See the [command guide](docs/commands.md) for node selection, latency tests, rou
 - [CLI updates and rollback](docs/update.md)
 - [Node search, favorites and latency tests](docs/nodes.md)
 - [Shell integration](docs/shell.md), [systemd timers](docs/timer.md) and [Debian packages](docs/debian.md)
+- [Interactive cloud rule editor](docs/rules.md)
 
 ## Build v1.0.0 from source
 

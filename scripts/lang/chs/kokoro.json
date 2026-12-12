@@ -381,5 +381,20 @@
   "Automatic sync rollback failed. Check kokorobox-sync.timer and crontab.": "自动同步回滚失败。请检查 kokorobox-sync.timer 和 crontab。",
   "The systemd scheduler requires a running systemd manager.": "使用 systemd 定时器需要系统正在运行 systemd。",
   "Follow subscription interval with systemd": "使用 systemd 跟随订阅更新间隔",
-  "Disable the systemd timer with kokorobox auto-sync off before rolling back to this version.": "回退到此版本前，请先运行 kokorobox auto-sync off 停用 systemd 定时器。"
+  "Disable the systemd timer with kokorobox auto-sync off before rolling back to this version.": "回退到此版本前，请先运行 kokorobox auto-sync off 停用 systemd 定时器。",
+  "Edit cloud rules interactively": "交互式编辑云端规则",
+  "The interactive rule editor does not support --json.": "交互式规则编辑器不支持 --json。",
+  "The active account subscription changed. Sync skipped.": "当前账号订阅已更改，已跳过同步。",
+  "The signed-in account changed. Reopen the rule editor.": "登录账号已更改，请重新打开规则编辑器。",
+  "Move a cloud rule": "移动云端规则",
+  "Reload cloud rules": "重新加载云端规则",
+  "Insert at position": "插入位置",
+  "Move to position": "移至位置",
+  "Rule payload (q to cancel)": "匹配内容（输入 q 取消）",
+  "No changes.": "没有更改。",
+  "Proposed rule order": "确认执行顺序",
+  "Save cloud rules? [y/N] ": "保存云端规则？[y/N] ",
+  "Cloud rules saved.": "云端规则已保存。",
+  "Draft discarded. Review the latest rules and edit again.": "未保存草稿。请查看最新规则并重新编辑。",
+  "Sync the active account subscription now? [y/N] ": "立即同步当前账号订阅？[y/N] "
 }

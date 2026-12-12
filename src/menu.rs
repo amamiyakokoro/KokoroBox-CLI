@@ -85,11 +85,16 @@ const RULES: &[Entry] = &[
     ("4", "Connections and matched rules", "connections"),
     ("5", "Kokoro cloud rules", "rules custom list"),
     ("6", "Available rule options", "rules custom options"),
-    ("7", "Cloud rule command help", "rules custom --help"),
+    (
+        "7",
+        "Edit cloud rules interactively",
+        "rules custom interactive",
+    ),
+    ("8", "Cloud rule command help", "rules custom --help"),
 ];
 
 // Do not prefetch piped input intended for a child command.
-fn read(prompt: &str) -> io::Result<Option<String>> {
+pub(crate) fn read(prompt: &str) -> io::Result<Option<String>> {
     print!("{prompt}");
     io::stdout().flush()?;
     let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);

@@ -48,6 +48,8 @@ Use names from your subscription. In rule mode, status shows the group named Pro
 
 `sudo kokorobox rules list` shows the active rules in order. Inspect sets with `rules providers`, update HTTP sets with `rules refresh [NAME]`, and see which rules current connections matched with `connections`.
 
+Choose **5 → 7** in the main menu or run `sudo kokorobox rules custom interactive` to [edit cloud rules](rules.md). The editor fetches the revision, previews the proposed order and asks for confirmation. A conflict discards the draft and reloads the current rules.
+
 Use `rules custom options` and `rules custom list` for your account's default cloud rules. The examples below are alternatives. Replace 7 with the revision you reviewed and use one-based rule numbers.
 
 ```sh

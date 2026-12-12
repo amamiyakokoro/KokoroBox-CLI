@@ -486,17 +486,51 @@ pub fn run(command: &str, l: &Locale, json: bool, patch: Option<Value>) -> Resul
         }
     }
     let _lock = lock(&store)?;
-    let (headers, changed) = match update(l, &store, imported, selected) {
+    apply(l, &store, imported, selected, json)
+}
+
+pub(crate) fn active_account(store: &Path, owner: &str) -> Result<bool> {
+    let profile = Path::new(ROOT).join("yamls/config.yaml");
+    if !profile.is_file()
+        || !fs::read_link(profile).is_ok_and(|p| p == Path::new(".kokoro/current/config.yaml"))
+        || store.join("current/url").try_exists()?
+    {
+        return Ok(false);
+    }
+    let info = metadata::read(&store.join("current/active.json"))?;
+    Ok(info["source"] == "account" && info["account_id"] == owner)
+}
+
+// A cloud editor may be left open while another terminal changes subscriptions.
+pub(crate) fn sync_after_rule_change(l: &Locale, store: &Path, owner: &str) -> Result<()> {
+    let _lock = lock(store)?;
+    if !active_account(store, owner)? || auth::account()?["osu_id"] != owner {
+        return Err(Error::Message(
+            "The active account subscription changed. Sync skipped.",
+        ));
+    }
+    apply(l, store, None, None, false)
+}
+
+fn apply(
+    l: &Locale,
+    store: &Path,
+    imported: Option<String>,
+    selected: Option<Edit>,
+    json: bool,
+) -> Result<()> {
+    let sync = imported.is_none() && selected.is_none();
+    let (headers, changed) = match update(l, store, imported, selected) {
         Ok(result) => result,
         Err(e) => {
             // A rejected edit/import says nothing about the previously active subscription.
-            if command == "sync" {
-                let _ = metadata::record(&store, None);
+            if sync {
+                let _ = metadata::record(store, None);
             }
             return Err(e);
         }
     };
-    let observation = metadata::record(&store, Some((&headers, changed)))?;
+    let observation = metadata::record(store, Some((&headers, changed)))?;
     let state = &observation["state"];
     if json {
         println!(

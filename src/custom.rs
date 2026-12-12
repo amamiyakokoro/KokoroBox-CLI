@@ -1,4 +1,6 @@
 //! Edit the Kokoro account's default rule set as an ordered, revision-checked unit.
+mod interactive;
+
 use crate::{
     api::{self, Body, Error, Format, Result, API},
     auth,
@@ -43,6 +45,7 @@ pub fn command(l: &Locale) -> Command {
     sub(l, "custom", "Manage the default Kokoro cloud rules")
         .arg(json_flag(l).global(true))
         .subcommand(sub(l, "list", "Show cloud rules in execution order"))
+        .subcommand(sub(l, "interactive", "Edit cloud rules interactively"))
         .subcommand(sub(
             l,
             "options",
@@ -251,16 +254,20 @@ impl RuleSet {
             );
         } else {
             println!("default · {} {}", l.tr("Revision"), self.revision);
-            for (i, rule) in self.rules.iter().enumerate() {
-                let payload = rule["payload"].as_str().unwrap_or("");
-                println!(
-                    "{}) {} {} → {}",
-                    i + 1,
-                    rule["type"].as_str().unwrap(),
-                    payload,
-                    rule["target"].as_str().unwrap()
-                );
-            }
+            Self::show_rules(&self.rules);
+        }
+    }
+
+    fn show_rules(rules: &[Value]) {
+        for (i, rule) in rules.iter().enumerate() {
+            let payload = rule["payload"].as_str().unwrap_or("");
+            println!(
+                "{}) {} {} → {}",
+                i + 1,
+                rule["type"].as_str().unwrap(),
+                payload,
+                rule["target"].as_str().unwrap()
+            );
         }
     }
 
@@ -335,10 +342,20 @@ pub fn run(l: &Locale, m: &ArgMatches) -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(&store)?;
-    // Serialize refreshes, logout and account changes with the rest of the client.
-    let _lock = subscription::lock(&store)?;
     let (op, args) = m.subcommand().unwrap_or(("list", m));
     let json = args.get_flag("json");
+    if op == "interactive" {
+        if json {
+            eprintln!(
+                "{}",
+                l.tr("The interactive rule editor does not support --json.")
+            );
+            return Err(Error::InvalidSelection);
+        }
+        return interactive::run(l, &store);
+    }
+    // Serialize refreshes, logout and account changes with the rest of the client.
+    let _lock = subscription::lock(&store)?;
     if op == "options" {
         Options::parse(&fetch("/options")?)?.show(l, json);
         return Ok(());
