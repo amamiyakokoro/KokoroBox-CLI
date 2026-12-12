@@ -71,6 +71,24 @@ proxy_menu() {
         esac
     done
 }
+rules_menu() {
+    local choice
+    while true; do
+        printf '%s\n' "" "$RULES" "1) $ACTIVE_RULES" "2) $PROVIDERS" "3) $REFRESH" \
+            "4) $CONNECTIONS" "5) $CUSTOM" "6) $OPTIONS" "7) $EDIT_RULES" "0) $BACK"
+        read -rp '> ' choice || return
+        case $choice in
+            1) cli rules list ;;
+            2) cli rules providers ;;
+            3) cli rules refresh ;;
+            4) cli connections ;;
+            5) cli rules custom list ;;
+            6) cli rules custom options ;;
+            7) cli rules custom --help ;;
+            0|"") return ;;
+        esac
+    done
+}
 settings_menu() {
     local hours
     while true; do
@@ -100,7 +118,7 @@ while true; do
         cli --summary
     fi
     printf '%s\n' "" "1) $MENU_MAIN_1" "2) $MENU_MAIN_2" "3) $SETTINGS" "4) $STOP" \
-        "5) $STATUS" "6) $LOGS" "7) $TEST" "8) $DOCTOR" "9) $PROXY" "0) $EXIT"
+        "5) $STATUS" "6) $LOGS" "7) $TEST" "8) $DOCTOR" "9) $PROXY" "r) $RULES" "0) $EXIT"
     read -rp '> ' choice || exit 0
     case $choice in
         1) subscriptions ;;
@@ -112,6 +130,7 @@ while true; do
         7) cli test ;;
         8) cli doctor ;;
         9) proxy_menu ;;
+        r) rules_menu ;;
         0|"") exit 0 ;;
     esac
 done

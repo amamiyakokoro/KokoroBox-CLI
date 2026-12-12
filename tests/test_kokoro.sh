@@ -57,6 +57,11 @@ fi
 [[ $(cat /run/kokorobox/core.pid) == "$old_pid" ]]
 "$cli" sync >>"$work/log"
 [[ $(cat /run/kokorobox/core.pid) == "$old_pid" ]]
+"$cli" rules list --json | python3 -c 'import json,sys; r=json.load(sys.stdin)["rules"]; assert r[0]["payload"]=="user.test" and r[0]["target"]=="REJECT"'
+"$cli" rules providers --json | python3 -c 'import json,sys; p=json.load(sys.stdin)["providers"][0]; assert p["name"]=="kokoro-test" and p["count"]==1 and "url" not in p'
+"$cli" rules refresh kokoro-test --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["results"]==[{"name":"kokoro-test","updated":True}]'
+if "$cli" rules refresh missing 2>/dev/null; then exit 1; else [[ $? == 2 ]]; fi
+"$cli" connections --json | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)["connections"],list)'
 ctl /rules | grep -qi one.test
 ctl /providers/rules | python3 -c 'import json,sys; assert json.load(sys.stdin)["providers"]["kokoro-test"]["ruleCount"] == 1'
 python3 - <<'PYRULES'
@@ -147,6 +152,7 @@ rm "$work/other-account"
 python3 "$work/check_selection.py" "$work/resolved.json"
 # Non-interactive edits, subscription limits, diagnostic exit codes and scheduled sync.
 python3 cli_contract.py "$work"
+python3 custom_contract.py "$work"
 python3 proxy_contract.py
 python3 "$work/check_selection.py" "$work/resolved.json"
 [[ $(cat /run/kokorobox/core.pid) == "$old_pid" ]]

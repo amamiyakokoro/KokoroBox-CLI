@@ -13,6 +13,9 @@ pub enum Error {
     Message(&'static str),
     Session(&'static str),
     InvalidSelection,
+    InvalidRules,
+    RulesChanged(Option<u64>),
+    UnknownWrite,
     Http {
         status: u32,
         code: String,
@@ -27,15 +30,30 @@ pub enum Error {
 impl Error {
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::InvalidSelection => 2,
+            Self::InvalidSelection | Self::InvalidRules => 2,
             Self::Session(_) | Self::Http { status: 401, .. } => 4,
-            Self::Timeout | Self::Transport(_) | Self::Http { .. } => 5,
+            Self::Timeout
+            | Self::Transport(_)
+            | Self::Http { .. }
+            | Self::RulesChanged(_)
+            | Self::UnknownWrite => 5,
             _ => 1,
         }
     }
     pub fn show(&self, l: &Locale) {
         match self {
             Self::Reported | Self::InvalidSelection => (),
+            Self::InvalidRules => eprintln!("{}", l.tr("Invalid rule or position. Check kokorobox rules custom options.")),
+            Self::RulesChanged(revision) => {
+                eprintln!("{}", l.tr("Cloud rules changed. Review kokorobox rules custom list before saving again."));
+                if let Some(revision) = revision {
+                    eprintln!("{}  {revision}", l.tr("Revision"));
+                }
+            }
+            Self::UnknownWrite => eprintln!("{}", l.tr("Could not confirm the change. Check kokorobox rules custom list before trying again.")),
+            Self::Http { status: 429, retry, .. } if *retry > 0 => {
+                eprintln!("{}", l.tr("Too many Kokoro requests. Try again after {seconds} seconds.").replace("{seconds}", &retry.to_string()));
+            }
             Self::Transport(code) => {
                 eprintln!("{} (libcurl {code})", l.tr("Unable to contact Kokoro."))
             }
@@ -95,11 +113,13 @@ pub fn yaml_type(s: &str) -> bool {
 pub enum Body<'a> {
     Get,
     Json(&'a Value),
+    Put(&'a Value),
     Form(&'a [(&'a str, &'a str)]),
 }
 #[derive(Clone, Copy)]
 pub enum Format {
     Json,
+    Rules,
     Profile,
     Empty,
 }
@@ -132,7 +152,10 @@ pub fn request(
     }
     match body {
         Body::Get => (),
-        Body::Json(value) => {
+        Body::Json(value) | Body::Put(value) => {
+            if matches!(body, Body::Put(_)) {
+                easy.custom_request("PUT")?;
+            }
             headers.append("Content-Type: application/json")?;
             easy.post_fields_copy(&serde_json::to_vec(value)?)?;
         }
@@ -145,10 +168,11 @@ pub fn request(
         }
     }
     easy.http_headers(headers)?;
-    let limit = if matches!(format, Format::Profile) {
-        16 * 1024 * 1024
-    } else {
-        256 * 1024
+    let limit = match format {
+        Format::Profile => 16 * 1024 * 1024,
+        // Five sets with up to 200 Unicode payloads each.
+        Format::Rules => 8 * 1024 * 1024,
+        _ => 256 * 1024,
     };
     let mut bytes = Vec::new();
     let mut oversized = false;

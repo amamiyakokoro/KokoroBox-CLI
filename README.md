@@ -66,7 +66,7 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 
 ## Commands on the dev branch
 
-[Build v0.5.0 from source](#build-from-source) to use these commands.
+[Build v0.6.0 from source](#build-from-source) to use these commands.
 
 ```sh
 sudo kokorobox subscription options
@@ -102,9 +102,23 @@ Use names from your subscription. Only manual groups support selection. `proxy d
 
 `mode rule|global|direct` sets Mihomo routing independently of the subscription's connection mode. Mode and node choices survive syncs and restarts while the selections remain available. `traffic` streams bytes per second until Ctrl+C. `autostart on|off` controls boot startup on systemd or OpenRC.
 
+### Rules
+
+`sudo kokorobox rules list` shows the active rules in order. Inspect sets with `rules providers`, update HTTP sets with `rules refresh [NAME]`, and see which rules current connections matched with `connections`.
+
+Use `rules custom options` and `rules custom list` for your account's default cloud rules. The examples below are alternatives. Replace 7 with the revision you reviewed and use one-based rule numbers.
+
+```sh
+sudo kokorobox rules custom add DOMAIN example.org --target DIRECT --revision 7
+sudo kokorobox rules custom edit 1 DOMAIN example.org --target REJECT --revision 7
+sudo kokorobox rules custom remove 1 --revision 7
+```
+
+If the revision has changed, review the latest list before editing again. Run `sudo kokorobox sync` after saving to apply the changes to your account subscription.
+
 ### Automation
 
-Use `--json` with `proxy` subcommands, `mode`, `traffic` (one object per sample), `autostart show`, `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Timestamps use Unix seconds. A successful sync can still report `expired` or `exhausted`.
+Use `--json` with `rules`, `connections`, `proxy` subcommands, `mode`, `traffic` (one object per sample), `autostart show`, `status`, `doctor`, `whoami`, `sync`, `auto-sync show`, or `subscription show|options|set|sync`. Timestamps use Unix seconds. A successful sync can still report `expired` or `exhausted`.
 
 | Exit | Meaning |
 |---|---|

@@ -24,6 +24,19 @@ OPTIONS = {
 }
 
 
+RULE_OPTIONS = {
+    "schema_version": 1,
+    "rule_types": ["DOMAIN", "DOMAIN-SUFFIX", "RULE-SET", "MATCH"],
+    "targets": ["DIRECT", "REJECT", "Group"],
+    "rule_providers": [{"name": "sample", "behavior": "domain"}, {"name": "ip", "behavior": "ipcidr"}],
+    "limits": {"max_rules_per_set": 3, "max_payload_length": 20},
+    "private": "fixture-secret",
+}
+CUSTOM = {"name": "default", "id": 12, "revision": 4, "rules": [
+    {"id": 42, "priority": 0, "type": "MATCH", "payload": None, "target": "DIRECT"}
+]}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -108,6 +121,31 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def do_PUT(self):
+        assert self.path == "/api/app/custom-rules/sets/12/rules"
+        assert self.headers.get_content_type() == "application/json"
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not self.authorized():
+            return self.reply(401, {})
+        assert set(data) == {"rules", "expected_revision"}
+        assert all(set(rule) == {"type", "payload", "target"} for rule in data["rules"])
+        with (work / "cloud-writes").open("a") as log:
+            print(data["expected_revision"], file=log)
+        if (work / "cloud-conflict").exists():
+            CUSTOM["revision"] += 1
+            CUSTOM["rules"][0]["target"] = "REJECT"
+        if data["expected_revision"] != CUSTOM["revision"]:
+            return self.reply(409, {"detail": {"current_revision": CUSTOM["revision"]}})
+        if (work / "cloud-unavailable").exists():
+            return self.reply(503, {})
+        CUSTOM["revision"] += 1
+        CUSTOM["rules"] = [dict(rule, id=i + 100, priority=i) for i, rule in enumerate(data["rules"])]
+        if (work / "cloud-lost").exists():
+            # The server committed, but the client gets no response body.
+            self.close_connection = True
+            return
+        self.reply(200, CUSTOM)
+
     def do_GET(self):
         if self.path == "/provider":
             rules = b"payload:\n  - DOMAIN,provider.test\n"
@@ -127,6 +165,14 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authorized() or (self.server.generation == 1 and (work / "require-refresh").exists()):
                 self.reply(401, {})
                 return
+            if self.path == "/api/app/custom-rules/options":
+                return self.reply(200, RULE_OPTIONS)
+            if self.path == "/api/app/custom-rules":
+                if (work / "cloud-refresh").exists():
+                    (work / "cloud-refresh").unlink()
+                    return self.reply(401, {})
+                other = {"name": "private", "id": 5, "revision": 1, "rules": []}
+                return self.reply(200, {"schema_version": 1, "sets": [other, CUSTOM], "secret": "fixture-secret"})
             if self.path == "/api/app/subscription/options":
                 self.reply(200, OPTIONS)
                 return
@@ -148,6 +194,9 @@ class Handler(BaseHTTPRequestHandler):
         rules = "- DOMAIN,one.test,DIRECT\n" if mode == "updated" else ""
         if account_profile:
             rules += "- DOMAIN,account.test,DIRECT\n"
+            for rule in CUSTOM["rules"]:
+                if rule["type"] == "DOMAIN":
+                    rules += "- DOMAIN,{payload},{target}\n".format(**rule)
         data = ("proxies:\n- name: fixture\n  type: http\n  server: 127.0.0.1\n  port: 48000\n"
                 "- name: fixture-vmess\n  type: vmess\n  server: 127.0.0.1\n  port: 48001\n"
                 "  uuid: 00000000-0000-4000-8000-000000000001\n  alterId: 0\n  cipher: auto\n"

@@ -22,6 +22,8 @@ fn help_and_version_are_available_without_installation() {
         "proxy",
         "autostart",
         "traffic",
+        "rules",
+        "connections",
     ] {
         assert!(help.contains(name));
     }
@@ -52,6 +54,10 @@ fn usage_errors_go_to_stderr_before_any_privileged_work() {
         "subscription set --json",
         "subscription set --mode invalid",
         "subscription set --profile-update-hours 0",
+        "rules",
+        "rules custom remove 2",
+        "rules custom edit 0 MATCH --target DIRECT --revision 1",
+        "rules custom add DOMAIN hello --revision 3",
         "mode relay",
         "proxy",
         "proxy delay Tokyo --group Group",

@@ -3,10 +3,12 @@ mod api;
 mod auth;
 mod cli;
 mod controller;
+mod custom;
 mod metadata;
 mod preferences;
 mod proxy;
 mod routes;
+mod rules;
 mod service;
 mod status;
 mod subscription;
@@ -151,6 +153,25 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
             c.args(["runtime.py", "probe"]);
             c
         }
+        Some(("rules", m)) => {
+            let (op, args) = m.subcommand().unwrap();
+            if op == "custom" {
+                return Ok(match custom::run(l, args) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        e.show(l);
+                        e.exit_code()
+                    }
+                });
+            }
+            let name = if op == "refresh" {
+                args.get_one::<String>("provider").map(String::as_str)
+            } else {
+                None
+            };
+            return rules::run(l, op, name, args.get_flag("json"));
+        }
+        Some(("connections", m)) => return rules::run(l, "connections", None, m.get_flag("json")),
         Some(("proxy", m)) => {
             let (op, args) = m.subcommand().unwrap();
             let group = args.get_one::<String>("group").map(String::as_str);

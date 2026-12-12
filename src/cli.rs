@@ -5,7 +5,7 @@ use clap::{
 };
 use serde_json::{json, Value};
 
-fn command(l: &Locale, name: &'static str, about: &str) -> Command {
+pub(crate) fn command(l: &Locale, name: &'static str, about: &str) -> Command {
     Command::new(name)
         .about(l.tr(about).to_owned())
         .disable_help_subcommand(true)
@@ -26,7 +26,7 @@ fn command(l: &Locale, name: &'static str, about: &str) -> Command {
         )
 }
 
-fn json_flag(l: &Locale) -> Arg {
+pub(crate) fn json_flag(l: &Locale) -> Arg {
     Arg::new("json")
         .long("json")
         .action(ArgAction::SetTrue)
@@ -210,6 +210,38 @@ fn build(l: &Locale) -> Command {
         .subcommand(command(l, "status", "Show service and subscription status").arg(json_flag(l)))
         .subcommand(command(l, "doctor", "Check local service health").arg(json_flag(l)))
         .subcommand(proxy_commands(l))
+        .subcommand(
+            command(
+                l,
+                "rules",
+                "Inspect Mihomo rules and manage Kokoro cloud rules",
+            )
+            .subcommand_required(true)
+            .subcommand(
+                command(l, "list", "Show active rules in execution order").arg(json_flag(l)),
+            )
+            .subcommand(
+                command(l, "providers", "Show loaded rule sets and update times").arg(json_flag(l)),
+            )
+            .subcommand(
+                command(l, "refresh", "Update one or all HTTP rule providers")
+                    .arg(
+                        Arg::new("provider")
+                            .value_name("PROVIDER")
+                            .value_parser(NonEmptyStringValueParser::new()),
+                    )
+                    .arg(json_flag(l)),
+            )
+            .subcommand(crate::custom::command(l)),
+        )
+        .subcommand(
+            command(
+                l,
+                "connections",
+                "Show active connections and matching rules",
+            )
+            .arg(json_flag(l)),
+        )
         .subcommand(
             command(l, "mode", "Show or set the Mihomo routing mode")
                 .arg(
