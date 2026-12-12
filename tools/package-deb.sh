@@ -74,7 +74,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: KokoroBox-CLI <amamiyakokoro@users.noreply.github.com>
 Homepage: https://github.com/amamiyakokoro/KokoroBox-CLI
-Depends: bash, ca-certificates, gzip, iproute2, libc6 (>= 2.36), libcurl4 | libcurl4t64, libgcc-s1, passwd, util-linux
+Depends: bash, ca-certificates, curl, gzip, iproute2, libc6 (>= 2.36), libcurl4 | libcurl4t64, libgcc-s1, passwd, util-linux
 Suggests: cron, nftables
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Description: Command-line Kokoro subscription and local proxy client

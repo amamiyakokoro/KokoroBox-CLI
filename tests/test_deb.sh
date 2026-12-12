@@ -16,6 +16,8 @@ for path in "$root" "$payload" "$cli" "${vendor[@]}" /etc/systemd/system/kokorob
 done
 if dpkg-query -W "$name" >/dev/null 2>&1; then exit 1; fi
 [[ $(dpkg-deb -f "$deb" Package) == "$name" && $(dpkg-deb -f "$deb" Architecture) == "$(dpkg --print-architecture)" ]]
+# The read-only update check uses the curl executable, including on minimal hosts.
+dpkg-deb -f "$deb" Depends | grep -Eq '(^|, )curl(,|$)'
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 umask 077
@@ -44,7 +46,12 @@ if "$cli" update --yes; then exit 1; fi
 if "$cli" uninstall </dev/null; then exit 1; fi
 [[ $(stat -c '%u:%a' "$root") == 0:700 ]]
 for path in "${vendor[@]}"; do [[ -s $path ]]; done
-printf 'en\n' >"$root/configs/i18n.cfg"
+# Package-manager hooks stay non-interactive. The first actual menu picks the language.
+[[ ! -s $root/configs/i18n.cfg ]]
+printf '3\n0\n' | timeout 15 script -qec "$cli" /dev/null >"$work/first"
+grep -Fq 'Choose a language' "$work/first"
+grep -Fq 'Kokoro subscriptions' "$work/first"
+[[ $(<"$root/configs/i18n.cfg") == en ]]
 printf 'custom\n' >"$root/configs/site-local"
 mkdir -p "$root/auth" "$root/yamls/.kokoro/profile-test"
 echo '{}' >"$root/auth/session.json"
