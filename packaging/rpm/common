@@ -1,0 +1,31 @@
+# Embedded in the RPM scriptlets. Only touch our private, root-owned tree.
+umask 077
+root=/etc/KokoroBox
+payload=/usr/lib/kokorobox-cli
+marker=$root/.rpm-managed
+manifest=$root/.rpm-files.sha256
+owned() {
+    [[ -d $root && ! -L $root && $(stat -c '%u:%a' "$root") == 0:700 &&
+       -f $marker && ! -L $marker && $(stat -c '%u:%a' "$marker") == 0:600 &&
+       $(<"$marker") == kokorobox-cli && ! -e $root/.dpkg-managed && ! -L $root/.dpkg-managed ]]
+}
+unchanged() {
+    [[ -f $manifest && ! -L $manifest && -f $1 && ! -L $1 ]] &&
+        grep -Fxq -- "$(sha256sum -- "$1")" "$manifest"
+}
+refuse() {
+    echo "kokorobox-cli: refusing to overwrite an unmanaged or modified path: $1" >&2
+    exit 1
+}
+check_paths() {
+    if [[ -e $root || -L $root ]]; then owned || refuse "$root"; fi
+    for dir in "$payload" "$root"/{auth,configs,lang,lang/{chs,cht,en},libs,ruleset,starts,yamls,yamls/.kokoro} /run/kokorobox; do
+        if [[ -L $dir ]]; then refuse "$dir"; fi
+    done
+}
+check_files() {
+    local path
+    for path in "$@"; do
+        if [[ -e $path || -L $path ]]; then unchanged "$path" || refuse "$path"; fi
+    done
+}

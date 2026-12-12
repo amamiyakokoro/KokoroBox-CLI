@@ -1,0 +1,10 @@
+check_paths
+if [[ ! -f $manifest || -L $manifest ]]; then
+    # Includes reinstallation after erase, which keeps the private user data.
+    for path in "$payload" /usr/bin/kokorobox /usr/share/doc/kokorobox-cli /run/kokorobox /run/kokorobox-proxy.json /etc/systemd/system/kokorobox-sync.{service,timer}; do
+        if [[ -e $path || -L $path ]]; then refuse "$path"; fi
+    done
+elif [[ -e /usr/bin/kokorobox || -L /usr/bin/kokorobox ]]; then
+    [[ $(readlink /usr/bin/kokorobox) == ../lib/kokorobox-cli/kokorobox ]] || refuse /usr/bin/kokorobox
+fi
+check_files "${managed[@]}" "${vendor[@]}"

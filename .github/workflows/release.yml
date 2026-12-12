@@ -10,8 +10,11 @@ jobs:
   packages:
     uses: ./.github/workflows/test.yml
 
+  rpms:
+    uses: ./.github/workflows/rpm.yml
+
   publish:
-    needs: packages
+    needs: [packages, rpms]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -21,7 +24,7 @@ jobs:
           pattern: linux-*
           merge-multiple: true
           path: dist
-      - name: Verify archives and Debian packages before publishing
+      - name: Verify all release packages before publishing
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
@@ -29,9 +32,11 @@ jobs:
         run: |
           archives=(KokoroBox-CLI-"$GITHUB_REF_NAME"-linux-{amd64,arm64}.tar.gz
                     kokorobox-cli_"${GITHUB_REF_NAME#v}"-1_{amd64,arm64}.deb)
-          for archive in "${archives[@]}"; do
+          rpms=(kokorobox-cli-"${GITHUB_REF_NAME#v}"-1.{el8,el9,el10,tumbleweed}.{x86_64,aarch64}.rpm)
+          for archive in "${archives[@]}" "${rpms[@]}"; do
             sha256sum "$archive" | cmp - "$archive.sha256"
           done
           sha256sum "${archives[@]}" >SHA256SUMS
+          sha256sum "${rpms[@]}" >SHA256SUMS-RPM
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            "${archives[@]}" SHA256SUMS
+            "${archives[@]}" "${rpms[@]}" SHA256SUMS SHA256SUMS-RPM

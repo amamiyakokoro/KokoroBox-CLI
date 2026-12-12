@@ -1,0 +1,14 @@
+check_paths
+check_files "${managed[@]}"
+# The transactional installer handles the single stop/start on a live upgrade.
+# Do not invoke the menu while the package manager owns the terminal.
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin LANG=C.UTF-8 \
+    KOKOROBOX_RPM=1 KOKOROBOX_CLI_BIN="$payload/kokorobox" \
+    KOKOROBOX_MIHOMO_ARCHIVE="$payload/mihomo.gz" bash "$payload/install.sh" </dev/null
+owned
+tmp=$(mktemp "$root/.rpm-files.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+for path in "${managed[@]}" "${vendor[@]}"; do
+    if [[ -f $path && ! -L $path ]]; then sha256sum -- "$path" >> "$tmp"; fi
+done
+mv -fT "$tmp" "$manifest"

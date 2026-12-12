@@ -1,0 +1,80 @@
+name: RPM
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/rpm.yml'
+      - 'packaging/rpm/**'
+      - 'tools/package-rpm.sh'
+      - 'tests/test_rpm.sh'
+  pull_request:
+    paths:
+      - '.github/workflows/rpm.yml'
+      - 'packaging/rpm/**'
+      - 'tools/package-rpm.sh'
+      - 'tests/test_rpm.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - { name: el8, image: 'rockylinux/rockylinux:8' }
+          - { name: el9, image: 'rockylinux/rockylinux:9' }
+          - { name: el10, image: 'rockylinux/rockylinux:10' }
+          - { name: tumbleweed, image: 'opensuse/tumbleweed:latest' }
+        cpu:
+          - { name: x86_64, runner: ubuntu-24.04 }
+          - { name: aarch64, runner: ubuntu-24.04-arm }
+    name: ${{ matrix.os.name }} / ${{ matrix.cpu.name }}
+    runs-on: ${{ matrix.cpu.runner }}
+    timeout-minutes: 35
+    env:
+      BASE: ${{ matrix.os.image }}
+      DIST: ${{ matrix.os.name }}
+      ARCH: ${{ matrix.cpu.name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify architecture, release version and Mihomo digest
+        shell: bash
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat version)"; fi
+          . scripts/libs/check_cpucore.sh
+          . bin/version
+          asset="mihomo-linux-$(linux_core_arch)-$mihomo_version.gz"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/$asset" \
+            "https://github.com/MetaCubeX/mihomo/releases/download/$mihomo_version/$asset"
+          (cd "$RUNNER_TEMP" && grep -F "  $asset" "$GITHUB_WORKSPACE/bin/mihomo.sha256" | sha256sum --check)
+          echo "CORE=$RUNNER_TEMP/$asset" >>"$GITHUB_ENV"
+      - name: Build against native distribution libraries
+        run: |
+          mkdir dist
+          docker pull "$BASE"
+          docker build --build-arg BASE="$BASE" -t kokorobox-rpm - < packaging/rpm/Dockerfile
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/out" -v "$CORE:/core.gz:ro" \
+            -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" kokorobox-rpm \
+            bash packaging/rpm/build.sh /core.gz /out
+      - name: Verify native install, upgrade, service, removal and reinstall
+        run: |
+          name="kokorobox-cli-$(cat version)"
+          docker run --rm --init -v "$PWD/dist:/pkg:ro" -v "$PWD/tests/test_rpm.sh:/test.sh:ro" \
+            -e KOKOROBOX_TEST_DISPOSABLE=1 "$BASE" bash /test.sh \
+            "/pkg/$name-1.$DIST.$ARCH.rpm" "/pkg/previous/$name-0.$DIST.$ARCH.rpm"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-rpm-${{ matrix.os.name }}-${{ matrix.cpu.name }}
+          path: |
+            dist/*.rpm
+            dist/*.rpm.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

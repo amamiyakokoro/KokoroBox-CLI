@@ -1,0 +1,24 @@
+# RPM also invokes the previous package's preun after a successful upgrade.
+# Only a final erase should stop the service or change the schedule.
+[[ $1 == 0 ]] || exit 0
+owned || exit 0
+check_paths
+"$payload/kokorobox" auto-sync off
+"$payload/kokorobox" stop
+if [[ -d /run/systemd/system && -f /etc/systemd/system/kokorobox.service ]]; then
+    systemctl disable kokorobox.service
+elif command -v rc-update >/dev/null && [[ -f /etc/init.d/kokorobox ]]; then
+    rc-update del kokorobox default || true
+fi
+for path in "${managed[@]}"; do
+    if unchanged "$path"; then
+        rm -f -- "$path"
+    elif [[ -e $path || -L $path ]]; then
+        echo "kokorobox-cli: preserving locally changed file $path" >&2
+    fi
+done
+if [[ -d /run/systemd/system ]]; then systemctl daemon-reload; fi
+# Keep credentials, subscriptions, settings and the ownership marker for reinstall.
+rm -f "$manifest" /run/kokorobox-proxy.json /run/kokorobox/{config.yaml,core.log,core.log.1,core.pid,transparent,host-route,host-route.lock,install.lock,service.lock,schedule.lock,schedule-run.lock}
+rmdir /run/kokorobox "$root"/{starts,libs,lang/{chs,cht,en},lang} 2>/dev/null || true
+exit 0

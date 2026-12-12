@@ -18,10 +18,11 @@ A GNU/Linux command-line client for Kokoro subscriptions and [Mihomo](https://gi
 
 ## Install v1.4.0
 
-Linux AMD64 and ARM64 builds support Debian 12+ and Ubuntu 24.04+.
+Linux AMD64 and ARM64 packages are available for the following distributions.
 
-- **New installations** can use a [Debian package](docs/debian.md) with Mihomo included.
-- **Standalone installations**, including v1.0.0, use the archive below for installation or upgrade. It preserves your settings and restarts a previously running service.
+- **Rocky Linux 8, 9, 10 and openSUSE Tumbleweed** — [Install and verify the RPM](docs/rpm.md) with DNF or Zypper.
+- **Debian 12+ and Ubuntu 24.04+** — [Install the Debian package](docs/debian.md) with APT.
+- **Standalone installations**, including v1.0.0 on Debian or Ubuntu, use the archive below for installation or upgrade. It preserves your settings and restarts a previously running service.
 
 ```sh
 sudo apt-get install bash curl ca-certificates iproute2 util-linux passwd

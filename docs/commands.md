@@ -79,7 +79,7 @@ Run `kokorobox exec -- curl https://example.com` as an ordinary user to set prox
 
 ## Shell completion
 
-Starting with v1.3.0, both installers place Bash, Zsh and Fish completions in their standard directories. Open a new shell with completion enabled. The standalone installer preserves local edits. To load a completion manually, run the matching command in your current shell as a regular user.
+Starting with v1.3.0, the installers place Bash, Zsh and Fish completions in their standard directories. Open a new shell with completion enabled. The standalone installer preserves local edits. To load a completion manually, run the matching command in your current shell as a regular user.
 
 | Shell | Command |
 |---|---|
@@ -89,7 +89,7 @@ Starting with v1.3.0, both installers place Bash, Zsh and Fish completions in th
 
 ## Install and upgrade
 
-See [Debian packages](debian.md) for APT installation and removal. See [Updates and rollback](update.md) for the update commands available from v1.1.0.
+See [Debian packages](debian.md) for APT or [RPM packages](rpm.md) for DNF and Zypper. See [Updates and rollback](update.md) for the update commands available from v1.1.0.
 
 The installer verifies Mihomo before stopping an existing service. It preserves your language, credentials, profile, routing mode and scheduled sync. If the replacement fails, it attempts to restore the previous installation and running state. Keep any recovery files listed by the installer if automatic recovery fails.
 

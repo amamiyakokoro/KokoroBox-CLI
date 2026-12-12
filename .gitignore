@@ -28,6 +28,7 @@ bin/dashboard/.tmp/
 /tools/*
 !/tools/package.sh
 !/tools/package-deb.sh
+!/tools/package-rpm.sh
 /检出dev.bash
 /list.scp
 /.codex

@@ -1,6 +1,6 @@
 # Updating KokoroBox-CLI
 
-Use these commands for GNU/Linux AMD64 and ARM64 installations made with the installer. If you installed the Debian package, use your package manager for changes. `update check` also works with that package.
+Use these commands for GNU/Linux AMD64 and ARM64 installations made with the installer. For [Debian](debian.md) and [RPM](rpm.md) packages, use APT, DNF or Zypper for changes. `update check` also works with these installations.
 
 | Command | Action |
 |---|---|
