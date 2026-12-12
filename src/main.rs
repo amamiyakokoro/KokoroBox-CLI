@@ -173,7 +173,11 @@ fn dispatch(args: &clap::ArgMatches, l: &Locale) -> io::Result<i32> {
             let json = m
                 .subcommand_matches("show")
                 .is_some_and(|a| a.get_flag("json"));
-            return schedule::run(l, op, hours, follow, json);
+            let systemd = matches!(op, "on" | "run")
+                && sub
+                    .get_one::<String>("backend")
+                    .is_some_and(|s| s == "systemd");
+            return schedule::run(l, op, hours, follow, json, systemd);
         }
         Some(("update", m)) => return update::run(l, m),
         Some(("test", _)) => return config::probe(l),

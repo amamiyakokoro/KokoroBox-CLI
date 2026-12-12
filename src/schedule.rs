@@ -1,4 +1,6 @@
-//! Own only explicitly tagged subscription sync jobs in the root crontab.
+//! Own only tagged root cron jobs and the two managed systemd sync units.
+mod timer;
+
 use crate::{metadata, Locale, ROOT, RUN};
 use serde_json::{json, Value};
 use std::{
@@ -9,6 +11,7 @@ use std::{
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
+use timer::{State as TimerState, Timer};
 
 const HOURLY: &str = "0 * * * * ";
 const DIRECT: &str = "/usr/local/bin/kokorobox sync # kokorobox-sync";
@@ -44,6 +47,10 @@ impl Job<'_> {
             .strip_prefix(TICK)
             .or_else(|| cmd.strip_prefix(OLD_TICK))?
             .strip_suffix(TAG)?;
+        Job::parse_args(args)
+    }
+
+    fn parse_args(args: &str) -> Option<Self> {
         if args == "--follow" {
             return Some(Job::Follow);
         }
@@ -192,6 +199,9 @@ fn state(root: &Path, jobs: &[Job], now: u64) -> io::Result<Value> {
 }
 
 pub(crate) fn label(schedule: &Value, l: &Locale) -> String {
+    if schedule["backend"] == "systemd" && schedule["enabled"] == false {
+        return l.tr("Inactive systemd timer.").to_owned();
+    }
     let hours = schedule["interval_hours"].as_u64();
     let text = match schedule["mode"].as_str() {
         Some("fixed") => "Every {hours} h",
@@ -201,8 +211,14 @@ pub(crate) fn label(schedule: &Value, l: &Locale) -> String {
         Some("off") => "Off",
         _ => "Unavailable",
     };
-    l.tr(text)
-        .replace("{hours}", &hours.unwrap_or_default().to_string())
+    let text = l
+        .tr(text)
+        .replace("{hours}", &hours.unwrap_or_default().to_string());
+    if let Some(backend) = schedule["backend"].as_str() {
+        format!("{text} ({backend})")
+    } else {
+        text
+    }
 }
 
 fn ready(root: &Path, jobs: &[Job], expected: Option<Job>, now: u64) -> io::Result<bool> {
@@ -274,9 +290,40 @@ fn jobs(old: &str) -> Vec<Job<'_>> {
     old.lines().filter_map(Job::parse).collect()
 }
 
+fn manager() -> Timer<'static> {
+    Timer {
+        dir: Path::new("/etc/systemd/system"),
+        bin: "systemctl",
+    }
+}
+
+fn summary(root: &Path, old: &str, timer: Option<TimerState>, now: u64) -> io::Result<Value> {
+    if let Some(timer) = timer {
+        let mut data = state(root, &[timer.job], now)?;
+        data["backend"] = json!("systemd");
+        if !timer.running() {
+            data["enabled"] = json!(false);
+            data["next_sync_at"] = Value::Null;
+        }
+        return Ok(data);
+    }
+    let mut data = state(root, &jobs(old), now)?;
+    data["backend"] = if data["enabled"] == true {
+        json!("cron")
+    } else {
+        Value::Null
+    };
+    Ok(data)
+}
+
 pub(crate) fn snapshot() -> io::Result<Value> {
     let (_lock, old, now) = locked()?;
-    state(Path::new(ROOT), &jobs(&old.unwrap_or_default()), now)
+    summary(
+        Path::new(ROOT),
+        &old.unwrap_or_default(),
+        manager().state()?,
+        now,
+    )
 }
 
 fn policy(hours: Option<u16>, follow: bool) -> io::Result<Option<Job<'static>>> {
@@ -303,17 +350,98 @@ fn replace(old: &str, target: Option<Job>) -> Vec<String> {
     lines
 }
 
+// The schedule lock serializes the entire switch, including a tick already
+// queued by either backend. A broken crontab write must not leave a timer
+// active alongside the old jobs.
+fn switch(
+    timer: &Timer,
+    bin: &str,
+    old: &str,
+    desired: Option<Job<'static>>,
+    systemd: bool,
+) -> io::Result<()> {
+    let previous = timer.state()?;
+    let target = if systemd {
+        desired.map(TimerState::new)
+    } else {
+        None
+    };
+    let lines = replace(old, if systemd { None } else { desired });
+    timer.change(previous, target)?;
+    if old.lines().eq(lines.iter().map(String::as_str)) {
+        return Ok(());
+    }
+    let verify = || -> io::Result<()> {
+        write_cron(bin, old, &lines)?;
+        let current = read_cron(bin)?.unwrap_or_default();
+        if !current.lines().eq(lines.iter().map(String::as_str)) {
+            return Err(io::Error::other("Unable to write crontab."));
+        }
+        Ok(())
+    };
+    if let Err(e) = verify() {
+        // A crontab install is atomic. Roll it back only when it contains
+        // the exact replacement, to preserve edits made outside the CLI.
+        let undo = || -> io::Result<()> {
+            let current = read_cron(bin)?.unwrap_or_default();
+            if current.lines().eq(old.lines()) {
+                return Ok(());
+            }
+            if !current.lines().eq(lines.iter().map(String::as_str)) {
+                return Err(io::Error::other("Unable to write crontab."));
+            }
+            write_cron(
+                bin,
+                &current,
+                &old.lines().map(str::to_owned).collect::<Vec<_>>(),
+            )
+        };
+        let restored_cron = undo();
+        let restored_timer = timer.change(target, previous);
+        if restored_cron.is_err() || restored_timer.is_err() {
+            return Err(io::Error::other(
+                "Automatic sync rollback failed. Check kokorobox-sync.timer and crontab.",
+            ));
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn tick_due(
+    root: &Path,
+    old: &str,
+    timer: Option<TimerState>,
+    expected: Option<Job>,
+    systemd: bool,
+    now: u64,
+) -> io::Result<bool> {
+    match (systemd, timer) {
+        (true, Some(t)) if t.running() && expected == Some(t.job) => {
+            ready(root, &[t.job], expected, now)
+        }
+        (false, None) => ready(root, &jobs(old), expected, now),
+        _ => Ok(false),
+    }
+}
+
 pub(crate) fn run(
     l: &Locale,
     op: &str,
     hours: Option<u16>,
     follow: bool,
     json: bool,
+    systemd: bool,
 ) -> io::Result<i32> {
     let root = Path::new(ROOT);
     let target = policy(hours, follow)?;
     let (lock, cron, now) = locked()?;
-    if cron.is_none() && op == "on" {
+    if op == "on" && systemd && !Path::new("/run/systemd/system").is_dir() {
+        return Err(io::Error::other(
+            "The systemd scheduler requires a running systemd manager.",
+        ));
+    }
+    if cron.is_none() && op == "on" && !systemd {
         return Err(io::Error::other("Install cron to enable automatic sync."));
     }
     let installed = cron.is_some();
@@ -321,10 +449,12 @@ pub(crate) fn run(
     match op {
         "show" => {
             let entries = jobs(&old);
-            let data = state(root, &entries, now)?;
+            let data = summary(root, &old, manager().state()?, now)?;
             if json {
                 println!("{data}");
-            } else if data["mode"] == "legacy" || matches!(entries.as_slice(), [Job::Direct(_)]) {
+            } else if data["mode"] == "legacy"
+                || (data["backend"] == "cron" && matches!(entries.as_slice(), [Job::Direct(_)]))
+            {
                 for job in entries {
                     let when = if let Job::Direct(s) = job { s } else { HOURLY };
                     println!("{}", when.trim());
@@ -333,7 +463,23 @@ pub(crate) fn run(
                 println!("{}", label(&data, l));
             }
         }
-        "run" if ready(root, &jobs(&old), target, now)? => {
+        "run" => {
+            if !tick_due(root, &old, manager().state()?, target, systemd, now)? {
+                return Ok(0);
+            }
+            // Skip a duplicate tick that would otherwise wait and sync twice.
+            let tick = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(Path::new(RUN).join("schedule-run.lock"))?;
+            if let Err(e) = fs2::FileExt::try_lock_exclusive(&tick) {
+                return if e.kind() == io::ErrorKind::WouldBlock {
+                    Ok(0)
+                } else {
+                    Err(e)
+                };
+            }
             // Release before taking a subscription lock or waiting on network I/O.
             drop(lock);
             return Ok(Command::new("/usr/local/bin/kokorobox")
@@ -342,15 +488,14 @@ pub(crate) fn run(
                 .code()
                 .unwrap_or(1));
         }
-        "run" => (),
         "migrate" | "upgrade" => {
             if installed {
                 write_cron("crontab", &old, &migrate(root, &old, op == "migrate")?)?;
             }
         }
         "on" | "off" => {
-            let desired = (op == "on").then_some(target.unwrap_or(Job::Direct(HOURLY)));
-            write_cron("crontab", &old, &replace(&old, desired))?;
+            let desired = (op == "on").then_some(target.unwrap_or(Job::Fixed(1)));
+            switch(&manager(), "crontab", &old, desired, systemd)?;
         }
         _ => return Ok(2),
     }
@@ -515,5 +660,141 @@ mod tests {
         assert!(read_cron(path).is_err());
         assert!(write_cron(path, "", &[Job::Follow.line()]).is_err());
         write_cron(path, OTHERS, &replace(OTHERS, None)).unwrap();
+    }
+
+    #[test]
+    fn timer_timing_and_stale_ticks_use_backend_policy_and_local_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fixed = TimerState::new(Job::Fixed(12));
+        let disabled = TimerState {
+            active: false,
+            ..fixed
+        };
+        let old = Job::Fixed(12).line();
+        let now = hour_start(STAMP);
+        assert!(tick_due(root, "", Some(fixed), Some(Job::Fixed(12)), true, now).unwrap());
+        assert!(!tick_due(root, "", Some(fixed), Some(Job::Fixed(2)), true, now).unwrap());
+        assert!(!tick_due(root, "", Some(disabled), Some(Job::Fixed(12)), true, now).unwrap());
+        assert!(!tick_due(root, &old, Some(fixed), Some(Job::Fixed(12)), false, now).unwrap());
+        assert!(!tick_due(root, &old, None, Some(Job::Fixed(12)), true, now).unwrap());
+        assert!(tick_due(root, &old, None, Some(Job::Fixed(12)), false, now).unwrap());
+        assert_eq!(
+            summary(root, "", Some(disabled), now).unwrap()["next_sync_at"],
+            Value::Null
+        );
+        assert_eq!(summary(root, &old, None, now).unwrap()["backend"], "cron");
+        let follow = TimerState::new(Job::Follow);
+        assert!(!tick_due(root, "", Some(follow), Some(Job::Follow), true, now).unwrap());
+        let path = root.join("yamls/.kokoro");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("sync.json"),
+            json!({"interval_hours":2,"last_success_at":now-3555}).to_string(),
+        )
+        .unwrap();
+        let data = summary(root, "", Some(follow), now).unwrap();
+        assert_eq!(data["backend"], "systemd");
+        assert_eq!(data["next_sync_at"], now + 3600);
+        assert!(tick_due(root, "", Some(follow), Some(Job::Follow), true, now + 3600).unwrap());
+    }
+
+    #[test]
+    fn timer_switch_rolls_back_on_failed_commands_and_keeps_foreign_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let systemctl = root.join("systemctl");
+        let cron = root.join("crontab");
+        fs::write(
+            &systemctl,
+            r#"#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+cd "$dir"
+if [ -f "fail-$1" ]; then rm "fail-$1"; exit 1; fi
+case "$1" in
+show)
+    if [ ! -e "$2" ]; then
+        printf 'LoadState=not-found\nActiveState=inactive\n'
+        exit 4
+    fi
+    echo LoadState=loaded
+    echo "FragmentPath=$dir/$2"
+    if [ -f active ]; then echo ActiveState=active; else echo ActiveState=inactive; fi
+    if [ -f enabled ]; then echo UnitFileState=enabled; else echo UnitFileState=disabled; fi
+    ;;
+daemon-reload) ;;
+enable) touch enabled ;;
+disable) rm -f enabled; if [ "$2" = --now ]; then rm -f active; fi ;;
+start) touch active ;;
+stop) rm -f active ;;
+*) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &cron,
+            r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$1" in
+-l) cat jobs ;;
+-)
+    if [ -e fail-write ]; then rm fail-write; exit 1; fi
+    cat > jobs
+    if [ -e fail-after-write ]; then rm fail-after-write; exit 1; fi
+    ;;
+*) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        for name in [&systemctl, &cron] {
+            fs::set_permissions(name, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let bin = cron.to_str().unwrap();
+        let timer = Timer {
+            dir: root,
+            bin: systemctl.to_str().unwrap(),
+        };
+        let old = format!("{OTHERS}{}\n", Job::Fixed(24).line());
+        fs::write(root.join("jobs"), &old).unwrap();
+        let follow = Some(Job::Follow);
+        for failure in ["daemon-reload", "start", "enable", "write", "after-write"] {
+            fs::write(root.join(format!("fail-{failure}")), "").unwrap();
+            assert!(switch(&timer, bin, &old, follow, true).is_err());
+            assert_eq!(read_cron(bin).unwrap().unwrap(), old);
+            assert_eq!(timer.state().unwrap(), None);
+            assert!(!root.join("active").exists() && !root.join("enabled").exists());
+        }
+        switch(&timer, bin, &old, follow, true).unwrap();
+        assert_eq!(read_cron(bin).unwrap().unwrap(), OTHERS);
+        assert_eq!(timer.state().unwrap(), Some(TimerState::new(Job::Follow)));
+        let desired = Some(Job::Fixed(720));
+        switch(&timer, bin, OTHERS, desired, true).unwrap();
+        assert_eq!(
+            timer.state().unwrap(),
+            Some(TimerState::new(Job::Fixed(720)))
+        );
+        for failure in ["disable", "write"] {
+            fs::write(root.join(format!("fail-{failure}")), "").unwrap();
+            assert!(switch(&timer, bin, OTHERS, desired, false).is_err());
+            assert_eq!(read_cron(bin).unwrap().unwrap(), OTHERS);
+            assert_eq!(
+                timer.state().unwrap(),
+                Some(TimerState::new(Job::Fixed(720)))
+            );
+        }
+        switch(&timer, bin, OTHERS, desired, false).unwrap();
+        assert_eq!(timer.state().unwrap(), None);
+        let current = read_cron(bin).unwrap().unwrap();
+        assert_eq!(jobs(&current), vec![Job::Fixed(720)]);
+        switch(&timer, bin, &current, None, false).unwrap();
+        assert_eq!(read_cron(bin).unwrap().unwrap(), OTHERS);
+        let file = root.join("kokorobox-sync.service");
+        fs::write(&file, "foreign").unwrap();
+        assert!(switch(&timer, bin, OTHERS, desired, true).is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "foreign");
     }
 }

@@ -350,7 +350,11 @@ pub fn run(l: &Locale, m: &ArgMatches) -> io::Result<i32> {
             return Err(io::Error::other(NO_BACKUP));
         }
         let previous = fs::read_to_string(backup.join("version"))?;
-        version(previous.trim())?;
+        if version(previous.trim())? < [1, 3, 0]
+            && Path::new("/etc/systemd/system/kokorobox-sync.timer").try_exists()?
+        {
+            return Err(io::Error::other("Disable the systemd timer with kokorobox auto-sync off before rolling back to this version."));
+        }
         if previous.trim() == VERSION {
             println!("{}", l.tr("Restore the previous Mihomo core"));
         } else {

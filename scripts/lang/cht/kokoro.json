@@ -373,5 +373,13 @@
   "The proxy requires authentication. Configure credentials in the application.": "代理需要身分驗證，請在應用程式中設定認證資訊。",
   "Run kokorobox exec as your own user without sudo.": "請直接以目前使用者執行 kokorobox exec，勿加 sudo。",
   "Specify a command after --.": "請在 -- 後指定指令。",
-  "Could not execute the requested command.": "無法執行指定的指令。"
+  "Could not execute the requested command.": "無法執行指定的指令。",
+  "Scheduler to use (default cron)": "排程方式（預設 cron）",
+  "Inactive systemd timer.": "systemd 計時器未啟用或已停止。",
+  "Could not configure the systemd sync timer.": "無法設定 systemd 同步計時器。",
+  "The sync unit name is already in use or its files were modified.": "同步單元名稱已被占用或對應檔案已修改。",
+  "Automatic sync rollback failed. Check kokorobox-sync.timer and crontab.": "自動同步還原失敗。請檢查 kokorobox-sync.timer 和 crontab。",
+  "The systemd scheduler requires a running systemd manager.": "使用 systemd 計時器需要系統正在執行 systemd。",
+  "Follow subscription interval with systemd": "使用 systemd 依訂閱間隔更新",
+  "Disable the systemd timer with kokorobox auto-sync off before rolling back to this version.": "回退到此版本前，請先執行 kokorobox auto-sync off 停用 systemd 計時器。"
 }

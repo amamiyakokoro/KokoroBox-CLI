@@ -19,7 +19,7 @@ sudo kokorobox doctor
 
 Run `kokorobox subscription set --help` for all nine settings. This command activates your account subscription and syncs it. It preserves other choices, resetting an incompatible ISP or connection mode when its parent changes. Use `--isp default` to clear an ISP. Import Kokoro links through the `subscribe` prompt or stdin.
 
-With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily (1–720 hours supported), or `--follow` to honor the latest subscription interval. Cron checks at the top of each hour. Follow mode pauses when the subscription supplies no interval. Use `auto-sync off` to disable sync.
+See [Automatic sync](timer.md) for the optional systemd timer and switching schedulers. With cron installed, `auto-sync on` runs hourly. Add `--hours 24` to sync daily (1–720 hours supported), or `--follow` to honor the latest subscription interval. Cron checks at the top of each hour. Follow mode pauses when the subscription supplies no interval. Use `auto-sync off` to disable sync.
 
 `status` reports the last known quota, expiry and sync result. `doctor` checks local health, including the controller, listener, rule providers and TUN. Run `test` separately to check external connectivity.
 

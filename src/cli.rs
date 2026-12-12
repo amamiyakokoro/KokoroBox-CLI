@@ -106,6 +106,12 @@ pub fn patch(args: &ArgMatches) -> Value {
 fn schedule(l: &Locale, internal: bool) -> Command {
     let scheduled = |name, help| {
         command(l, name, help)
+            .arg(
+                Arg::new("backend")
+                    .long("backend")
+                    .value_parser(["cron", "systemd"])
+                    .help(l.tr("Scheduler to use (default cron)").to_owned()),
+            )
             .arg(hours("hours").help(l.tr("Set a local interval in hours").to_owned()))
             .arg(
                 Arg::new("follow")

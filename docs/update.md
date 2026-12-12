@@ -23,3 +23,5 @@ The core comes from the [Mihomo releases](https://github.com/MetaCubeX/mihomo/re
 If the upgrade fails, the installer attempts to restore the previous program, configuration and running state automatically. Follow its recovery message if it cannot complete that step.
 
 For a successful upgrade from v1.0.0 or later, one previous version is retained locally. A manual rollback consumes this snapshot and preserves the latest login, subscription settings and routing preferences. The snapshot excludes subscriptions and credentials. After returning to a release without the update command, use the [current installation instructions](https://github.com/amamiyakokoro/KokoroBox-CLI#readme) to upgrade again.
+
+Before rolling back to a version earlier than 1.3.0, turn off the [systemd timer](timer.md) or switch to cron. Earlier versions cannot manage the timer.

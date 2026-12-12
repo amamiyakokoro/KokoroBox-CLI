@@ -1,0 +1,10 @@
+# Managed by KokoroBox-CLI auto-sync
+[Unit]
+Description=Refresh the KokoroBox subscription when due
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=5min
+ExecStart=/usr/local/bin/kokorobox auto-sync run --backend systemd --hours 1

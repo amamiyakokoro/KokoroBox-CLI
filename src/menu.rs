@@ -38,6 +38,11 @@ const SETTINGS: &[Entry] = &[
     ("6", "Custom sync interval", "@hours"),
     ("7", "Enable startup at boot", "autostart on"),
     ("8", "Disable startup at boot", "autostart off"),
+    (
+        "9",
+        "Follow subscription interval with systemd",
+        "auto-sync on --backend systemd --follow",
+    ),
     ("b", "Language", "@language"),
 ];
 const PROXY: &[Entry] = &[
@@ -263,7 +268,7 @@ pub fn uninstall(l: &Locale) -> io::Result<i32> {
         return Ok(0);
     }
     service::dispatch(&["stop"], l)?;
-    crate::schedule::run(l, "off", None, false, false)?;
+    crate::schedule::run(l, "off", None, false, false, false)?;
     let systemd = Path::new("/run/systemd/system").is_dir();
     if systemd {
         let _ = Command::new("systemctl")

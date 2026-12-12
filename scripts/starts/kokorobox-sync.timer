@@ -1,0 +1,11 @@
+# Managed by KokoroBox-CLI auto-sync
+[Unit]
+Description=Check the KokoroBox subscription schedule hourly
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1s
+Unit=kokorobox-sync.service
+
+[Install]
+WantedBy=timers.target
