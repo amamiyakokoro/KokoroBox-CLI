@@ -4,10 +4,10 @@ Use the native AMD64 or ARM64 package on Debian 12+ or Ubuntu 24.04+. Choose eit
 
 ## Install and upgrade
 
-Download the matching `.deb` and `SHA256SUMS` from the same release. Run these commands in a directory containing exactly one matching package.
+Run `dpkg --print-architecture` to choose the [AMD64](https://github.com/amamiyakokoro/KokoroBox-CLI/releases/download/v1.4.1/kokorobox-cli_1.4.1-1_amd64.deb) or [ARM64](https://github.com/amamiyakokoro/KokoroBox-CLI/releases/download/v1.4.1/kokorobox-cli_1.4.1-1_arm64.deb) package. Download [SHA256SUMS](https://github.com/amamiyakokoro/KokoroBox-CLI/releases/download/v1.4.1/SHA256SUMS) from the same release. Run these commands in the directory containing both files.
 
 ```sh
-deb=$(printf '%s\n' kokorobox-cli_*_"$(dpkg --print-architecture)".deb)
+deb="kokorobox-cli_1.4.1-1_$(dpkg --print-architecture).deb"
 awk -v file="$deb" '$2 == file' SHA256SUMS | sha256sum --check && sudo apt install "./$deb"
 sudo kokorobox
 ```

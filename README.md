@@ -16,12 +16,12 @@ A GNU/Linux command-line client for Kokoro subscriptions and [Mihomo](https://gi
 - Kokoro account subscriptions and Kokoro Mihomo links, with manual or scheduled sync
 - Local HTTP/SOCKS and optional TUN transparent proxy
 
-## Install v1.4.0
+## Install v1.4.1
 
 Linux AMD64 and ARM64 packages are available for the following distributions.
 
-- **Rocky Linux 8, 9, 10 and openSUSE Tumbleweed** — [Install and verify the RPM](docs/rpm.md) with DNF or Zypper.
 - **Debian 12+ and Ubuntu 24.04+** — [Install the Debian package](docs/debian.md) with APT.
+- **Rocky Linux 8, 9, 10 and openSUSE Tumbleweed** — [Install and verify the RPM](docs/rpm.md) with DNF or Zypper.
 - **Standalone installations**, including v1.0.0 on Debian or Ubuntu, use the archive below for installation or upgrade. It preserves your settings and restarts a previously running service.
 
 ```sh
@@ -34,7 +34,7 @@ sudo apt-get install bash curl ca-certificates iproute2 util-linux passwd
         aarch64|arm64) arch=arm64 ;;
         *) echo "Build from source for this architecture." >&2; exit 1 ;;
     esac
-    version=v1.4.0
+    version=v1.4.1
     archive="KokoroBox-CLI-$version-linux-$arch.tar.gz"
     release="https://github.com/amamiyakokoro/KokoroBox-CLI/releases/download/$version"
     curl -fLO "$release/$archive"
@@ -76,14 +76,14 @@ The HTTP/SOCKS proxy listens on `127.0.0.1:7890`. Run `sudo kokorobox` for the i
 - [Shell integration](docs/shell.md) and [systemd timers](docs/timer.md)
 - [Interactive cloud rule editor](docs/rules.md)
 
-## Build v1.4.0 from source
+## Build v1.4.1 from source
 
 Use Rust/Cargo 1.85 or newer. Python is no longer required for a fresh installation.
 
 ```sh
 sudo apt-get install bash curl ca-certificates iproute2 util-linux passwd
 sudo apt-get install git build-essential pkg-config libcurl4-openssl-dev libssl-dev
-git clone --depth 1 --branch v1.4.0 https://github.com/amamiyakokoro/KokoroBox-CLI.git
+git clone --depth 1 --branch v1.4.1 https://github.com/amamiyakokoro/KokoroBox-CLI.git
 cd KokoroBox-CLI
 cargo build --release --locked
 sudo env KOKOROBOX_CLI_BIN="$PWD/target/release/kokorobox" bash install.sh

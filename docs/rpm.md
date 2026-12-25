@@ -13,7 +13,7 @@ Choose a package matching both the distribution and `uname -m`. Each build links
 
 Use one installation method per host. The RPM refuses to overwrite a standalone installation. If you installed with `install.sh`, follow the [standalone upgrade guide](update.md).
 
-The commands below select the native v1.4.0 RPM, check its SHA-256 against the release manifest and verify RPM's internal digests. These RPMs are unsigned. The checksum detects corruption but does not authenticate the publisher independently of GitHub. The openSUSE command permits the unsigned local package while retaining repository signature checks.
+The commands below select the native v1.4.1 RPM, check its SHA-256 against the release manifest and verify RPM's internal digests. These RPMs are unsigned. The checksum detects corruption but does not authenticate the publisher independently of GitHub. The openSUSE command permits the unsigned local package while retaining repository signature checks.
 
 ```bash
 (
@@ -26,7 +26,7 @@ The commands below select the native v1.4.0 RPM, check its SHA-256 against the r
     esac
     arch=$(uname -m)
     case "$arch" in x86_64|aarch64) ;; *) exit 1 ;; esac
-    version=1.4.0
+    version=1.4.1
     package="kokorobox-cli-$version-1.$dist.$arch.rpm"
     release="https://github.com/amamiyakokoro/KokoroBox-CLI/releases/download/v$version"
     work=$(mktemp -d)
