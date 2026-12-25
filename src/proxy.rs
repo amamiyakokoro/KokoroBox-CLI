@@ -991,12 +991,13 @@ mod tests {
                 assert!(request.starts_with("GET /proxies/Node%20%2F%201/delay?"));
                 assert!(request.contains("Authorization: Bearer test-token\r\n"));
                 let body = r#"{"delay":39,"other":"private"}"#;
-                write!(
-                    socket,
+                // libcurl can close as soon as it sees the 504. Send the entire
+                // response together so the fixture doesn't race that close.
+                let response = format!(
                     "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
-                )
-                .unwrap();
+                );
+                socket.write_all(response.as_bytes()).unwrap();
             }
         });
         assert_eq!(probe(&local, "Node / 1", None), Delay::Ok(39));
